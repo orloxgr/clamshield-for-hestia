@@ -288,6 +288,11 @@ class SignatureStorage:
             if value is None:continue
             try:observed = self.snapshot(stage.name)
             except FileNotFoundError:
+                # A live or unverifiable pre-publication builder may still
+                # own this receipt. Forgetting it would make its directory
+                # appear unowned to the next private-pool cleanup.
+                private = staging.pool/stage.name
+                if private.exists() or private.is_symlink():continue
                 staging.forget(stage);continue
             if value['committed']:continue
             try:staging.plan(stage,observed)

@@ -19,6 +19,15 @@ OUTPUTS = {'manifest.json', 'clamshield-generation.hdb', 'signature-catalog.sqli
            'signature-catalog.sqlite3-journal', '.validation-clean', '.validation-canary'}
 
 
+def builder_alive(value):
+    try: return process_start(value['pid']) == value['birth']
+    except AccessDenied as error:
+        # Only a missing process proves death. An unreadable or malformed
+        # identity must never authorize deletion of a possible live build.
+        if isinstance(error.__cause__, FileNotFoundError): return False
+        raise EngineError('Signature builder identity cannot be verified; left unchanged') from error
+
+
 def valid_name(name):
     parts = name.split('/')
     return (len(parts) in (1, 2) and (len(parts) == 1 or parts[0] in ('website', 'mail')) and
@@ -135,9 +144,7 @@ class SignatureStaging:
         if value is None or value['directory'] != observed['directory']:
             raise EngineError('Incomplete signature generation ownership is not verified')
         if not allow_live and not value['committed']:
-            try: live = process_start(value['pid']) == value['birth']
-            except AccessDenied: live = False
-            if live: raise EngineError('Signature generation is still being built; left unchanged')
+            if builder_alive(value): raise EngineError('Signature generation is still being built; left unchanged')
         allowed = set(value['files'])
         extras = set(observed['files']) - allowed
         # Interrupted atomic metadata writes are bounded, protected regular
@@ -178,8 +185,8 @@ class SignatureStaging:
                     if value is not None:
                         if value['directory'] != [info.st_dev,info.st_ino]: continue
                         try:
-                            if process_start(value['pid']) == value['birth']: continue
-                        except AccessDenied: pass
+                            if builder_alive(value): continue
+                        except EngineError: continue
                     check = os.stat(name,dir_fd=fd,follow_symlinks=False)
                     if (check.st_dev,check.st_ino) != (info.st_dev,info.st_ino): continue
                     os.rmdir(name,dir_fd=fd); os.fsync(fd)

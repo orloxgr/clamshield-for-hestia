@@ -116,6 +116,28 @@ class SignatureStagingTests(unittest.TestCase):
         with self.manager.locked():self.storage.collect_builds()
         self.assertTrue((stage/'main.cvd').exists())
 
+    def test_unreadable_or_malformed_process_identity_never_authorizes_collection(self):
+        stage = self.staging.create();self.staging.copy(self.source,stage/'main.cvd')
+        self.staging.prepare();private = self.staging.pool/'generation-private';private.mkdir()
+        self.staging.save(private)
+        read = Path.read_text
+        for failure in (PermissionError('unreadable proc'), OSError(errno.EIO,'proc I/O failure'), 'malformed stat'):
+            def observed(path,*args,**kwargs):
+                if path == Path('/proc')/str(os.getpid())/'stat':
+                    if isinstance(failure,Exception):raise failure
+                    return failure
+                return read(path,*args,**kwargs)
+            with self.subTest(failure=type(failure).__name__),patch.object(Path,'read_text',observed):
+                with self.manager.locked():self.storage.collect_builds()
+                self.assertEqual(b'inert source fixture',(stage/'main.cvd').read_bytes())
+                self.assertTrue(private.exists());self.assertTrue(self.staging.record_path(private).exists())
+                self.assertFalse(self.storage.journal.exists())
+        # Once the kernel birth marker proves PID reuse, the old build can go.
+        for candidate in (stage,private):
+            record=self.staging.read(candidate);record['birth']+=1;write_json(self.staging.record_path(candidate),record)
+        with self.manager.locked():self.storage.collect_builds()
+        self.assertFalse(stage.exists());self.assertFalse(private.exists())
+
     def test_manifest_does_not_allow_collection_of_a_live_uncommitted_builder(self):
         stage,manifest = self.build()
         active,manifest = self.build();self.manager.pointer('current',active);self.staging.commit(active)
