@@ -48,11 +48,18 @@ def _fallback_subjects(source):
     # Preserve an existing identical prefix, and flatten folded/duplicate
     # Subject values so untrusted header text cannot introduce another header.
     marked='${if match{'+subject+'}{'+r'\N^\s*\*\*\* \N'+tag+r'\N \*\*\*\N'+'}{'+subject+'}{'+prefix+' '+subject+'}}'
-    router=('\nclamshield_fallback_tag:\n  driver = redirect\n  no_verify\n  no_expn\n  no_repeat_use\n  no_rewrite\n'
+    custody='${if and{{def:acl_m_clamshield_local_custody_ready}{eq{$acl_m_clamshield_local_custody_ready}{1}}{eq{$local_scan_data}{clamshield-local-custody-v1}}{inlisti{$local_part@$domain}{$acl_m_clamshield_local_custody}}}{yes}{no}}'
+    router=('\nclamshield_local_custody:\n  driver = redirect\n  no_verify\n  no_expn\n'
+            '  condition = '+custody+'\n  data = :blackhole:\n'
+            '\nclamshield_fallback_tag:\n  driver = redirect\n  no_verify\n  no_expn\n  no_repeat_use\n  no_rewrite\n'
             '  condition = '+guard+'\n  data = $local_part@$domain\n  redirect_router = '+first[1]+'\n'
             '  headers_remove = Subject\n  headers_add = Subject: '+marked+'\n\n')
     source=source[:at]+router+source[at:]
-    acl=('\nclamshield_fallback_mark:\n  accept\n'+''.join(
+    acl=('\nclamshield_local_custody_mark:\n  accept\n'
+         '    set acl_m_clamshield_local_custody = ${map{$acl_arg1}{${listextract{$item}{$recipients_list}}}}\n'
+         '    set acl_m_clamshield_local_custody_ready = 1\n'
+         '    message = clamshield-local-custody-ready-v1\n'
+         '\nclamshield_fallback_mark:\n  accept\n'+''.join(
         '    set acl_m_clamshield_fallback_'+kind+' = ${map{$acl_arg'+str(index)+'}{${listextract{$item}{$recipients_list}}}}\n'
         for index,kind in enumerate(kinds,1))+
         '    set acl_m_clamshield_fallback_ready = 1\n    message = clamshield-fallback-marked-v1\n\n')
@@ -82,7 +89,7 @@ def _block(text,section,message):
 def render(source):
     if not isinstance(source,str) or len(source.encode())>8*1024**2 or '\0' in source or '\r' in source:
         raise EngineError('Native configuration text is invalid')
-    if 'acl_m_clamshield_' in source or 'clamshield_fallback_' in source or MARKER in source:raise Conflict('Native ACL observations are already present')
+    if 'acl_m_clamshield_' in source or 'clamshield_fallback_' in source or 'clamshield_local_custody' in source or MARKER in source:raise Conflict('Native ACL observations are already present')
     for option,name in (('acl_smtp_mail','acl_check_mail'),('acl_smtp_rcpt','acl_check_rcpt'),('acl_smtp_mime','acl_check_mime')):
         values=re.findall(r'^'+option+r'[ \t]*=[ \t]*([^\n]+)',source,re.M)
         if len(values)!=1 or values[0].strip()!=name:raise EngineError('Native ACL binding is unsupported: '+option)
@@ -126,6 +133,7 @@ def render(source):
     reset=('  warn    set acl_m_clamshield_dnsbl_zone =\n'
            '          set acl_m_clamshield_dnsbl_value =\n'
            '          set acl_m_clamshield_mime_blocked = 0\n'
+           '          set acl_m_clamshield_local_custody_ready = 0\n'
            '          set acl_m_clamshield_fallback_ready = 0\n\n')
     return MARKER+_fallback_subjects(result[:at]+reset+result[at:])
 

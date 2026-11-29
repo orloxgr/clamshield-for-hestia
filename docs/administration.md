@@ -941,8 +941,19 @@ Locally submitted messages selected for unchanged delivery stay in the original
 Exim transaction after scanning and policy evaluation. They are not captured and
 submitted a second time solely to record a successful check. This avoids Exim's
 non-SMTP blackhole exit status being interpreted by a local sender or the bounce
-generator as a failed submission. SMTP custody and explicit tag, Junk and
-quarantine policies remain in effect. Existing frozen messages are not thawed,
+generator as a failed submission. Local Tag, Junk and Quarantine also preserve
+the sender's successful acceptance: Exim retains the original envelope and
+queues it before an owned router handles only the captured recipient selection.
+Private custody commits only after both the exact native acceptance and prepared
+routing are proven. Unselected recipients continue through native delivery.
+The router requires Exim's saved `local_scan_data` result as well as the trusted
+ACL selection; sender headers cannot activate it, and a partially failed ACL
+preparation cannot suppress native fallback delivery. This uses the supported
+[Exim local scan API](https://exim.org/exim-html-current/doc/html/spec_html/ch-adding_a_local_scan_function_to_exim.html).
+Pending native custody routing blocks removal just like pending subject marks.
+An older incompatible in-flight adapter keeps original native delivery with an
+incomplete check rather than creating ambiguous custody. SMTP handling retains
+its existing handoff. Existing frozen messages are not thawed,
 resent or removed by an update; their routing and original failure need review.
 
 The mail broker records a failed native hook observation as disconnected instead

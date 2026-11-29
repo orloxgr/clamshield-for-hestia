@@ -87,6 +87,7 @@ class NativeFallbackQueueTests(unittest.TestCase):
         args=run.call_args.args[0]
         self.assertEqual(['/usr/sbin/exim4','-Mset',self.MESSAGE,'-be'],args[:4])
         self.assertIn('acl_m_clamshield_fallback_ready',args[4]);self.assertNotIn('header',args[4])
+        self.assertIn('$local_scan_data',args[4]);self.assertLessEqual(len(args[4].encode()),256)
 
     def test_tagged_queue_retains_integration_without_exposing_native_id(self):
         with patch('clamshield.mail_integration.bounded',side_effect=[self.reply((self.MESSAGE+'\n').encode()),self.reply(b'1\n')]):

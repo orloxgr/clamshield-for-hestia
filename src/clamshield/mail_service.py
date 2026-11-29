@@ -234,6 +234,12 @@ class MailBroker:
                 if incomplete:self.policies.outcome(request.message_id,'accepted',native_fallback=True)
                 respond(connection,Decision.NATIVE_FALLBACK if incomplete else Decision.ACCEPT,event)
                 return 'native-fallback' if incomplete else 'unmanaged'
+            if not request.flags&1 and not request.native_custody_supported:
+                # An old in-flight adapter cannot preserve a local sender's
+                # success status. Keep the original native transaction rather
+                # than creating custody that its caller may resend.
+                self.policies.outcome(request.message_id,'accepted',native_fallback=True)
+                respond(connection,Decision.NATIVE_FALLBACK,event);return 'native-fallback'
             phase='stage';staged=self.custody.stage(request,items)
             phase='arm';response=self.acceptance.arm(staged,request);phase='respond'
             respond(connection,response['decision'],response['event'],response['selected']);replied=True

@@ -67,7 +67,10 @@ class MailAcceptance:
                 self.custody._validate_item({'context':context,'target':{key:row[key] for key in
                     ('owner','identity','domain','mailbox','recipient')},'decision':json.loads(row['detail'])},row['recipient'])
             with self.custody.blob(root,transaction):pass
-            decision=Decision.SELECTED if meta['native'] else Decision.HANDLED
+            if not request.flags&1:
+                if not request.native_custody_supported:raise Conflict('Native local custody requires the current mail adapter')
+                decision=Decision.NATIVE_CUSTODY
+            else:decision=Decision.SELECTED if meta['native'] else Decision.HANDLED
             metadata={'checkpoint':self.native.checkpoint(),'decision':decision.value,'peer_pid':request.peer_pid,
                       'peer_start':request.peer_start,'response_sent':False,'proof':None}
             now=time.time()
@@ -76,7 +79,7 @@ class MailAcceptance:
                            (transaction_id,request.message_id,now,now,'armed',encode(metadata)))
                 for row in rows:self.store.audit({'actor':'clamshield-mail','owner':row['owner'],'identity':row['identity']},
                     'mail.smtp_handoff_armed',row['id'],{'exim_id':request.message_id,'event':transaction_id},db)
-            selected=[index in meta['custody'] for index in range(len(request.recipients))] if decision==Decision.SELECTED else None
+            selected=[index in meta['custody'] for index in range(len(request.recipients))] if decision in (Decision.SELECTED,Decision.NATIVE_CUSTODY) else None
             return {'decision':decision,'event':transaction_id,'selected':selected}
 
     def response_sent(self,transaction_id):

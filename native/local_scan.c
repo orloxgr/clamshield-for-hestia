@@ -130,6 +130,26 @@ static int fallback_subject_marks(const unsigned char *tags, uint32_t count)
                            "clamshield-fallback-marked-v1") ? 0 : -1;
 }
 
+static int native_custody_route(const unsigned char *selected, uint32_t count)
+{
+  char command[CS_RECIPIENTS_MAX * 5 + 128];
+  size_t used = (size_t)snprintf(command, sizeof(command),
+                                "${acl{clamshield_local_custody_mark}{");
+  int first = 1;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!selected[i]) continue;
+    int n = snprintf(command + used, sizeof(command) - used,
+                     "%s%u", first ? "" : ":", i + 1);
+    if (n < 0 || (size_t)n >= sizeof(command) - used) return -1;
+    used += (size_t)n; first = 0;
+  }
+  if (used + 3 > sizeof(command)) return -1;
+  command[used++] = '}'; command[used++] = '}'; command[used] = '\0';
+  uschar *result = expand_string(US command);
+  return result && !strcmp((const char *)result,
+                           "clamshield-local-custody-ready-v1") ? 0 : -1;
+}
+
 int local_scan(int body, uschar **return_text)
 {
   int out = -1, connection = -1, result = LOCAL_SCAN_ACCEPT, fallback = 1;
@@ -138,7 +158,7 @@ int local_scan(int body, uschar **return_text)
   if (recipients_count < 1 || recipients_count > CS_RECIPIENTS_MAX) goto done;
   request = malloc(CS_METADATA_MAX);
   if (!request) goto done;
-  memcpy(request, "CSMAIL05", 8);
+  memcpy(request, "CSMAIL06", 8);
   uint32_t count = htonl((uint32_t)recipients_count);
   uint32_t flags = htonl((smtp_input ? 1u : 0u) | (smtp_batched_input ? 2u : 0u));
   memcpy(request + 8, &count, 4);
@@ -202,8 +222,9 @@ int local_scan(int body, uschar **return_text)
   uint32_t decision;
   memcpy(&decision, response + 8, 4);
   decision = ntohl(decision);
-  if (decision > 6 || (decision != 4 && decision != 6 && received != 44)) goto done;
-  if (decision == 4 || decision == 6) {
+  if (decision > 7 || (decision != 4 && decision != 6 && decision != 7 && received != 44)) goto done;
+  if (decision == 7 && smtp_input) goto done;
+  if (decision == 4 || decision == 6 || decision == 7) {
     if (received < 48) goto done;
     uint32_t count;
     memcpy(&count, response + 44, 4);
@@ -211,7 +232,7 @@ int local_scan(int body, uschar **return_text)
     if (count != (uint32_t)recipients_count || received != 48 + (ssize_t)count) goto done;
     unsigned int selected = 0;
     for (uint32_t i = 0; i < count; ++i) {
-      if (response[48 + i] > (decision == 4 ? 1 : 4)) goto done;
+      if (response[48 + i] > (decision == 6 ? 4 : 1)) goto done;
       selected += response[48 + i];
     }
     if (selected == 0 || (decision == 4 && selected == count)) goto done;
@@ -245,6 +266,20 @@ int local_scan(int body, uschar **return_text)
     recipients_count = kept;
     *return_text = NULL;
     result = LOCAL_SCAN_ACCEPT;
+  } else if (decision == 7) {
+    /* Clearing all recipients makes Exim's local receive caller exit failure.
+     * Keep its original spool/envelope and suppress owned recipients only at
+     * native routing, after acceptance. The broker still requires exact native
+     * acceptance plus this prepared marker before committing private custody. */
+    if (native_custody_route(response + 48, (uint32_t)recipients_count) == 0) {
+      log_write(0, LOG_MAIN, "ClamShield native custody routing prepared event=%s", event);
+      /* Exim persists this supported local_scan result with its spool. The
+       * router requires it in addition to the ACL selection, so an incomplete
+       * ACL expansion cannot suppress native delivery on our fallback path. */
+      *return_text = US"clamshield-local-custody-v1";
+    } else {
+      fallback = 1;
+    }
   } else if (decision == 6) {
     if (fallback_subject_marks(response + 48, (uint32_t)recipients_count) == 0)
       log_write(0, LOG_MAIN, "ClamShield native fallback subject marking prepared");

@@ -38,7 +38,10 @@ def native_fallback_queue_empty(command=('/usr/sbin/exim4',)):
     """
     deadline=time.monotonic()+15
     problem='Native mail queue could not be verified; integration retained for review'
-    expression='${if def:acl_m_clamshield_fallback_ready{${if eq{$acl_m_clamshield_fallback_ready}{1}{1}{0}}}{0}}'
+    mark='${if def:acl_m_clamshield_fallback_ready{${if eq{$acl_m_clamshield_fallback_ready}{1}{1}{0}}}{0}}'
+    # Exim bounds -be arguments to 256 bytes. The saved adapter result itself
+    # proves local-custody preparation; no second long ACL expansion is needed.
+    expression='${if or{{eq{'+mark+'}{1}}{eq{$local_scan_data}{clamshield-local-custody-v1}}}{1}{0}}'
 
     def run(*arguments):
         remaining=deadline-time.monotonic()
@@ -63,7 +66,7 @@ def native_fallback_queue_empty(command=('/usr/sbin/exim4',)):
                 if message not in ids():continue
                 raise Conflict(problem)
             if result.stdout.strip()==b'1':
-                raise Conflict('Native email with a pending subject tag is still queued; finish its delivery before removing integration')
+                raise Conflict('Native email with a pending subject tag or custody route is still queued; finish its delivery before removing integration')
     except (OSError,UnicodeError,EngineError,subprocess.SubprocessError) as exc:
         raise Conflict(problem) from exc
 

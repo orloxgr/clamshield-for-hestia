@@ -70,12 +70,13 @@ class MailBrokerTests(unittest.TestCase):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,malware_action='quarantine'))
         self.policies.save(self.native.authorize('admin','bob'),'bob.test','',dict(enabled=True,malware_action='reject'))
 
-    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False):
+    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False):
         broker=broker or self.broker();client,server=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         native_fields={} if native_score is None else dict(native_spam_score=native_score)
         if native_dnsbl is not None:native_fields.update(native_dnsbl_zone=native_dnsbl[0],native_dnsbl_value=native_dnsbl[1])
         if native_mime is not None:native_fields['native_mime_blocked']=native_mime
         if tags_supported:native_fields['fallback_tags_supported']=True
+        if custody_supported:native_fields['native_custody_supported']=True
         packet=bridge.envelope(message_id=self.request.message_id,sender=self.request.sender,
                                recipients=list(self.request.recipients),protocol=protocol,flags=self.request.flags,
                                remote_ip=self.request.remote_ip,authenticated_id=self.request.authenticated_id,**native_fields)
@@ -110,9 +111,16 @@ class MailBrokerTests(unittest.TestCase):
         self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')
         self.report['detections']=[dict(engine='clamav',signature='Inert.Test',category='malware')]
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,malware_action='tag'))
-        self.assertEqual((3,'custody'),self.exchange(protocol='local'))
+        self.assertEqual((7,'custody'),self.exchange(protocol='local',custody_supported=True))
         self.assertEqual('tag',self.custody.list(self.alice)['messages'][0]['action'])
         self.assertEqual('quarantine',self.custody.list(self.bob)['messages'][0]['action'])
+
+    def test_older_local_adapter_keeps_original_delivery_and_never_stages_custody(self):
+        self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')
+        self.report['detections']=[dict(engine='clamav',signature='Inert.Test',category='malware')]
+        self.assertEqual((5,'native-fallback'),self.exchange(protocol='local'))
+        with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
+        self.assertEqual([],self.custody.list(self.alice)['messages'])
 
     def test_incomplete_local_check_remains_fallback_and_never_clean(self):
         self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')

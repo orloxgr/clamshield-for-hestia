@@ -28,7 +28,7 @@ PREFIX = r'(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: (?P<zone>[+-]\d{4}))
 # Only the fixed owned log record, not subjects, addresses or arbitrary suffixes.
 DIRECT = re.compile(PREFIX + re.escape(FALLBACK))
 WARNING = re.compile(PREFIX + r'(?:H=[^\s()\[\]]{1,255}(?: \([^\s()\[\]]{1,255}\))? \[[0-9a-fA-F:.]{1,64}\](?: U=[A-Za-z0-9_.-]{1,64})? )?Warning: ' + re.escape(FALLBACK))
-REPLY = re.compile(PREFIX + r'ClamShield decision=(?P<decision>[0-4]) event=[0-9a-f]{32}')
+REPLY = re.compile(PREFIX + r'ClamShield decision=(?P<decision>[0-47]) event=[0-9a-f]{32}')
 
 
 @contextmanager

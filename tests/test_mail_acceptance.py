@@ -24,6 +24,25 @@ class NativeSourceEvidenceTests(unittest.TestCase):
             with path.open('a') as stream:stream.write(prefix+'ClamShield decision=3 event='+event+'\n')
             with self.assertRaises(Conflict):native.observe_acceptance('source-id',event,3,checkpoint)
 
+    def test_local_custody_requires_prepared_routing_and_native_acceptance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'mainlog';path.write_bytes(b'');native=NativeExim(log=path);checkpoint=native.checkpoint()
+            event='a'*32;prefix='2026-11-19 07:00:00 source-id '
+            hook=prefix+'ClamShield decision=7 event='+event+'\n'
+            received=prefix+'<= sender@test P=local S=100\n'
+            prepared=prefix+'ClamShield native custody routing prepared event='+event+'\n'
+            fallback=prefix+'ClamShield native delivery fallback; check incomplete\n'
+            path.write_text(hook+received)
+            with self.assertRaises(Conflict):native.observe_acceptance('source-id',event,7,checkpoint)
+            path.write_text(hook+prepared+received)
+            self.assertEqual('accepted',native.observe_acceptance('source-id',event,7,checkpoint)['state'])
+            path.write_text(hook+fallback+received)
+            self.assertEqual('native',native.observe_acceptance('source-id',event,7,checkpoint)['state'])
+            path.write_text(hook+prepared+fallback+received)
+            with self.assertRaises(Conflict):native.observe_acceptance('source-id',event,7,checkpoint)
+            path.write_text(hook+prepared.replace(event,'b'*32)+received)
+            with self.assertRaises(Conflict):native.observe_acceptance('source-id',event,7,checkpoint)
+
     def test_exact_hook_decision_and_native_receipt_are_both_required(self):
         with tempfile.TemporaryDirectory() as directory:
             path=Path(directory)/'mainlog';path.write_bytes(b'');native=NativeExim(log=path);checkpoint=native.checkpoint()
@@ -85,6 +104,16 @@ class MailAcceptanceTests(unittest.TestCase):
         self.assertEqual('quarantined',self.custody.list(self.alice)['messages'][0]['status'])
         self.assertEqual('accepted',acceptance.reconcile(staged['transaction_id']))
         with self.assertRaises(Conflict):self.custody.abort(staged['transaction_id'])
+
+    def test_local_handoff_keeps_a_selected_vector_until_real_native_proof(self):
+        self.request=replace(self.request,flags=0,native_custody_supported=True)
+        acceptance,native,staged,request,response=self.armed()
+        self.assertEqual(Decision.NATIVE_CUSTODY,response['decision']);self.assertEqual([True,True],response['selected'])
+        self.assertEqual('uncertain',acceptance.reconcile(staged['transaction_id']))
+        self.assertEqual('uncertain',self.custody.list(self.alice)['messages'][0]['source_status'])
+        native.observe_acceptance.return_value={'state':'accepted','native_id':request.message_id,'decision':7,'routing_prepared':True}
+        self.assertEqual('accepted',acceptance.reconcile(staged['transaction_id']))
+        self.assertEqual('quarantined',self.custody.list(self.alice)['messages'][0]['status'])
 
     def test_proven_rejection_aborts_exact_unaccepted_bytes(self):
         acceptance,native,staged,request,response=self.armed()

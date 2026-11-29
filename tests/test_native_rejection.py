@@ -122,6 +122,7 @@ class NativeRejectionTests(unittest.TestCase):
         from clamshield.atomic import write_json
         manager=MailIntegration(self.settings,None,self.native)
         manager.drain=Mock();manager.phase=Mock(side_effect=EngineError('stop before detach'))
+        manager.ensure_fallback_drained=Mock()  # This ordering fixture owns no native mail queue.
         activation=self.settings.state/'native-rejection-activation.json'
         write_json(activation,dict(code_generation='fixture',phase='active'))
         with patch('clamshield.native_rejection.NativeRejection',return_value=self.manager):

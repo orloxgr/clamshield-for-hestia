@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.15.1
+
+- Retain only one active ClamAV signature generation, safely reclaim obsolete
+  owned data and remove signature rollback controls. Compact the provenance
+  catalog without dropping source associations or separate website/mail choices.
+- Rebuild missing signature data and catalogs through normal provider updates,
+  including recovery when native ClamAV has stopped. Unavailable checks stay
+  incomplete and preserve the selected email delivery policy.
+- Preserve successful local `sendmail` acceptance for Tag, Junk and Quarantine.
+  Original recipients stay queued until owned routing handles the captured
+  selection; private custody commits only after native acceptance is proven.
+
 ## 1.15.0
 
 - Remove automatic full website scans after signature/rule updates, including

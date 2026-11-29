@@ -228,25 +228,30 @@ class NativeExim:
     def observe_acceptance(self,native_id,event,decision,checkpoint):
         """Both our exact C decision and native acceptance must be proven."""
         identifier(event)
-        if decision not in (3,4) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,127}',native_id):
+        if decision not in (3,4,7) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]{0,127}',native_id):
             raise Conflict('Invalid source acceptance reference')
-        hook=received=rejected=fallback=False;conflicting=False
+        hook=received=rejected=fallback=prepared=False;conflicting=False
         expected=f'ClamShield decision={decision} event={event}'.encode()
         for record_id,message in self.records(checkpoint):
             if record_id!=native_id:continue
             if message==expected:hook=True
-            elif re.fullmatch(rb'ClamShield decision=[0-4] event=[0-9a-f]{32}',message):conflicting=True
+            elif re.fullmatch(rb'ClamShield decision=[0-7] event=[0-9a-f]{32}',message):conflicting=True
+            if message==f'ClamShield native custody routing prepared event={event}'.encode():prepared=True
             if message==b'ClamShield native delivery fallback; check incomplete':fallback=True
             if message.startswith(b'<= '):received=True
             if (message.startswith(b'F=') and re.search(rb' (?:temporarily )?rejected by local_scan\(\): (?:ClamShield mail check unavailable; please retry|Message rejected by ClamShield policy)$',message)):
                 rejected=True
         if received and rejected:raise Conflict('Native source acceptance evidence is contradictory')
+        if decision==7 and received and fallback and hook and not prepared and not conflicting:
+            return {'state':'native','native_id':native_id,'event':event,'decision':decision,'hook_seen':True,'routing_prepared':False}
         if fallback and (hook or conflicting):raise Conflict('Native fallback conflicts with a custody decision')
         if received and fallback:
             return {'state':'native','native_id':native_id,'event':event,'decision':decision,'hook_seen':False}
         if received and (not hook or conflicting):raise Conflict('Native source accepted without the expected custody decision')
+        if decision==7 and received and not prepared:raise Conflict('Native local custody routing is unproven')
         state='accepted' if received and hook else 'rejected' if rejected else 'unknown'
-        return {'state':state,'native_id':native_id,'event':event,'decision':decision,'hook_seen':hook}
+        return {'state':state,'native_id':native_id,'event':event,'decision':decision,'hook_seen':hook,
+                **({'routing_prepared':prepared} if decision==7 else {})}
 
 
 class MailDelivery:
