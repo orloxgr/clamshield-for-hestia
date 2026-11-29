@@ -6,7 +6,6 @@ from pathlib import Path
 import pwd
 import re
 import stat
-import shutil
 import subprocess
 import time
 
@@ -89,6 +88,8 @@ class NativeUpdates:
                 raise
             return dict(result,native_import=True,recovered_missing=True)
         with manager.locked():
+            from .signature_storage import SignatureStorage
+            SignatureStorage(self.settings).collect_builds()
             source=self.fingerprint();self.record(source,'checking');stage=None
             try:
                 stage,manifest=manager.stage_native_refresh()
@@ -99,8 +100,7 @@ class NativeUpdates:
                 return dict(changed=stage is not None,generation=manifest['generation'],native_import=True)
             except Exception:
                 self.record(source,'error',error='Native database import failed; review maintenance history and retry explicitly')
-                if (stage is not None and not self.manager.journal.exists() and
-                        all((manager.base/name).resolve()!=stage for name in ('current','previous'))):shutil.rmtree(stage)
+                if stage is not None:manager.discard_stage(stage)
                 raise
 
     def check(self,*,on_attempt=None):

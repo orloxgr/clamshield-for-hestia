@@ -24,14 +24,19 @@ from .provider_catalog import MAX_DATABASE_BYTES
 
 
 @contextmanager
-def engine_lock(settings, *, exclusive=False, blocking=False):
+def engine_lock(settings, *, exclusive=False, blocking=False, timeout=30):
     settings.prepare()
     fd = os.open(settings.state / 'mail-engine.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
             raise EngineError('Mail engine generation lock is not trusted')
-        fcntl.flock(fd, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | (0 if blocking else fcntl.LOCK_NB))
+        operation = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        if blocking:
+            from .signature_locks import acquire
+            acquire(fd, operation, timeout=timeout,
+                    message='An email check is still using the active signatures; this update stopped without changing active data')
+        else:fcntl.flock(fd, operation | fcntl.LOCK_NB)
         yield
     finally:
         os.close(fd)

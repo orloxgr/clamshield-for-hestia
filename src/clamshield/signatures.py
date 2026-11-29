@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -21,6 +20,9 @@ from .providers import Providers
 from .provider_catalog import MAX_DATABASE_BYTES
 from .signature_catalog import build as build_catalog, POLICY as CATALOG_POLICY, READ_POLICIES, SignatureCatalog, engine_lock
 from . import signature_profiles as profiles
+from .signature_staging import SignatureStaging
+from .signature_storage import SignatureStorage
+from .signature_locks import acquire as acquire_lock
 
 
 # This exact informational warning does not mean a database failed to load.
@@ -34,12 +36,16 @@ STALE_WARNING = (b'LibClamAV Warning: ******************************************
 class Signatures:
     website_config = Path('/etc/clamshield/clamd.conf')
     mail_config = Path('/etc/clamshield/mail-clamd.conf')
+    update_wait = 30
+    worker_wait = 60
+    engine_wait = 30
 
     def __init__(self, settings):
         self.settings = settings
         self.base = settings.signatures
         self.providers = Providers(settings)
         self.fetch = Fetch(settings, self.providers)
+        self.staging = SignatureStaging(settings)
 
     @contextmanager
     def locked(self):
@@ -53,7 +59,8 @@ class Signatures:
         lock=os.open(self.settings.state/'signature-update.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             trusted(os.fstat(lock))
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            acquire_lock(lock, fcntl.LOCK_EX, timeout=self.update_wait,
+                         message='Another signature update is still running; this update stopped without changing active data')
             yield
         finally:os.close(lock)
 
@@ -67,8 +74,9 @@ class Signatures:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1 or info.st_mode & 0o022:
                 raise EngineError('Website engine lock is not trusted')
-            fcntl.flock(fd, fcntl.LOCK_EX)
-            with engine_lock(self.settings, exclusive=True, blocking=True):
+            acquire_lock(fd, fcntl.LOCK_EX, timeout=self.worker_wait,
+                         message='A website scan is still using the active signatures; this update stopped without interrupting it')
+            with engine_lock(self.settings, exclusive=True, blocking=True, timeout=self.engine_wait):
                 yield
         finally:
             os.close(fd)
@@ -99,14 +107,19 @@ class Signatures:
                               removed_bytes=result['removed_bytes'], retained=result['retained'],error=None)
         return result
 
+    def discard_stage(self, stage):
+        try:return SignatureStorage(self.settings).discard(stage)
+        except (OSError,ValueError,KeyError,TypeError,EngineError):
+            self.providers.status('storage',state='attention',error='An interrupted signature build was retained because its ownership could not be verified')
+            return False
+
     def stage(self, config, *, reuse_current=False, native_directory=None):
         from .native_integration import NativeIntegration,enabled
         if native_directory is None and enabled(self.settings):
             native=NativeIntegration(self.settings).read()
             if native is None:raise Conflict('Native ClamAV transition is pending')
             native_directory=native['original_directory']
-        stage = Path(tempfile.mkdtemp(prefix='generation-', dir=self.base))
-        stage.chmod(0o755)
+        stage = self.staging.create()
         manifest = {'files': [], 'providers': [], 'generation': stage.name, 'created': time.time()}
         manifest['profiles'] = {name: [] for name in profiles.PROFILES}
         if native_directory is not None:manifest['engine_mode']='native-shared'
@@ -137,10 +150,10 @@ class Signatures:
                     source=cache/filename
                     if not source.exists() and not source.is_symlink():
                         raise ClamShieldError(name+' database '+filename+' is missing; update this provider when its next download is permitted')
-                    digest = regular_copy(source, destination)
+                    digest = self.staging.copy(source, destination)
                     if name == 'sanesecurity':
                         signature = stage / (destination.name + '.sig')
-                        regular_copy(cache / (filename + '.sig'), signature, maximum=1024**2)
+                        self.staging.copy(cache / (filename + '.sig'), signature, maximum=1024**2)
                         self.fetch.verify_sane(destination, signature)
                     manifest['files'].append({'provider': name, 'name': destination.name, 'sha256': digest,
                                               'size': destination.stat().st_size})
@@ -158,7 +171,7 @@ class Signatures:
                     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,159}',source.name):
                         raise EngineError('A pre-existing native database has an unsupported filename')
                     name='native--'+source.name;target=stage/name
-                    checksum=regular_copy(source,target)
+                    checksum=self.staging.copy(source,target)
                     manifest['files'].append(dict(provider='native',name=name,sha256=checksum,size=target.stat().st_size))
                     for purpose in profiles.PROFILES:manifest['profiles'][purpose].append(name)
             if not any(row['provider'] == 'official' for row in manifest['files']):
@@ -166,10 +179,11 @@ class Signatures:
             manifest['profiles'] = {name: sorted(files) for name, files in manifest['profiles'].items()}
             return self.complete_stage(stage, manifest, reuse_current=reuse_current)
         except BaseException:
-            shutil.rmtree(stage)
+            self.discard_stage(stage)
             raise
 
     def complete_stage(self, stage, manifest, *, reuse_current=False):
+        self.staging.outputs(stage, manifest)
         manifest['content_sha256'] = profiles.identity(manifest, CATALOG_POLICY)
         payload = b'ClamShield generation validation ' + stage.name.encode()
         signature_name = 'ClamShield.Generation.' + stage.name.removeprefix('generation-')
@@ -192,7 +206,7 @@ class Signatures:
                 active=(self.base/'current').resolve()
                 self.verify_data(active,previous)
                 with SignatureCatalog(active,previous):pass
-                shutil.rmtree(stage)
+                self.discard_stage(stage)
                 return None,previous
         manifest['catalog'] = build_catalog(stage, manifest)
         write_json(stage / 'manifest.json', manifest, 0o644)
@@ -211,48 +225,48 @@ class Signatures:
         previous=self.manifest()
         if not previous or not profiles.shared(previous):raise Conflict('Shared native signatures are not active')
         active=(self.base/'current').resolve();self.verify_data(active,previous)
-        stage=Path(tempfile.mkdtemp(prefix='generation-',dir=self.base));stage.chmod(0o755)
+        stage=self.staging.create()
         manifest=dict(previous,generation=stage.name,created=time.time(),files=[],profiles={name:[] for name in profiles.PROFILES})
         for field in ('catalog','canary','content_sha256','validation_warnings'):manifest.pop(field,None)
         try:
             for row in previous['files']:
                 if row['provider'] in ('official','native'):continue
-                if regular_copy(active/row['name'],stage/row['name'])!=row['sha256']:
+                if self.staging.copy(active/row['name'],stage/row['name'])!=row['sha256']:
                     raise EngineError('Active supplemental database changed during native refresh')
                 if row['provider']=='sanesecurity':
-                    regular_copy(active/(row['name']+'.sig'),stage/(row['name']+'.sig'),maximum=1024**2)
+                    self.staging.copy(active/(row['name']+'.sig'),stage/(row['name']+'.sig'),maximum=1024**2)
                     self.fetch.verify_sane(stage/row['name'],stage/(row['name']+'.sig'))
                 manifest['files'].append(dict(row))
                 for purpose in profiles.PROFILES:
                     if row['name'] in previous['profiles'][purpose]:manifest['profiles'][purpose].append(row['name'])
             for provider,name,source in NativeUpdates(self.settings).sources():
-                target=stage/name;checksum=regular_copy(source,target)
+                target=stage/name;checksum=self.staging.copy(source,target)
                 manifest['files'].append(dict(provider=provider,name=name,sha256=checksum,size=target.stat().st_size))
                 for purpose in profiles.PROFILES:manifest['profiles'][purpose].append(name)
             manifest['profiles']={name:sorted(files) for name,files in manifest['profiles'].items()}
             manifest['files'].sort(key=lambda row:(row['provider'],row['name']))
             return self.complete_stage(stage,manifest,reuse_current=True)
         except BaseException:
-            if stage.exists():shutil.rmtree(stage)
+            self.discard_stage(stage)
             raise
 
     def upgrade_archive(self, stage, manifest):
         """Rebuild old retained data without changing an immutable generation."""
-        target = Path(tempfile.mkdtemp(prefix='generation-', dir=self.base)); target.chmod(0o755)
+        target = self.staging.create()
         rebuilt = json.loads(json.dumps(manifest)); rebuilt.pop('catalog', None)
         rebuilt.update(generation=target.name, created=time.time(), rebuilt_from=stage.name)
         try:
             for row in manifest['files']:
                 if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,199}', row['name']):
                     raise EngineError('Invalid archived signature filename')
-                if regular_copy(stage / row['name'], target / row['name']) != row['sha256']:
+                if self.staging.copy(stage / row['name'], target / row['name']) != row['sha256']:
                     raise EngineError('Archived signature generation changed')
                 if row['provider'] == 'sanesecurity':
-                    regular_copy(stage / (row['name'] + '.sig'), target / (row['name'] + '.sig'), maximum=1024**2)
+                    self.staging.copy(stage / (row['name'] + '.sig'), target / (row['name'] + '.sig'), maximum=1024**2)
                     self.fetch.verify_sane(target / row['name'], target / (row['name'] + '.sig'))
             return self.complete_stage(target, rebuilt)
         except BaseException:
-            shutil.rmtree(target); raise
+            self.discard_stage(target); raise
 
     def validate_generation(self, stage, manifest):
         if 'profiles' not in manifest or profiles.shared(manifest):
@@ -523,6 +537,7 @@ class Signatures:
                 if website_active:self.daemon_ready(manifest)
                 if mail_active:
                     self.mail_ready(manifest)
+                self.staging.commit(stage)
                 journal.unlink(); sync_directory(journal.parent)
             except Exception as failure:
                 try:
@@ -581,7 +596,10 @@ class Signatures:
             original=(self.base/'current').resolve()
             stage,rebuilt=self.upgrade_archive(original,manifest)
             active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet','clamshield-clamd.service'],capture_output=True,timeout=30).returncode==0
-            self.activate(stage,rebuilt,legacy_website_active=active)
+            try:self.activate(stage,rebuilt,legacy_website_active=active)
+            except BaseException:
+                self.discard_stage(stage)
+                raise
             self.providers.status('activation',state='active',last_success=time.time(),generation=stage.name,error=None,migrated_from=original.name)
             return dict(previous=original.name,generation=stage.name,catalog_policy=CATALOG_POLICY)
 
@@ -604,6 +622,7 @@ class Signatures:
                         # failures for review rather than retrying them here.
                         if native.journal.exists() or not self.missing_data():raise
                     if native.read() is None:raise Conflict('Reconnect native ClamAV before rebuilding signatures')
+            SignatureStorage(self.settings).collect_builds()
             config = self.providers.read()
             if not native_mode:self.seed_official()
             if acquire:
@@ -627,7 +646,10 @@ class Signatures:
                     with self.activation_lock():self.collect_locked()
                 if recovered:self.providers.status('activation',state='active',last_success=time.time(),generation=manifest['generation'],error=None)
                 return {'changed': False, 'catalog_reused': True, 'recovered':recovered, **manifest}
-            result = self.activate(stage, manifest)
+            try:result = self.activate(stage, manifest)
+            except BaseException:
+                self.discard_stage(stage)
+                raise
             if native_mode and native_updates.fingerprint()==native_source:
                 native_updates.record(native_source,'active',generation=manifest['generation'])
             self.providers.status('activation', state='active', last_success=time.time(), generation=stage.name, error=None)

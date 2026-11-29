@@ -35,7 +35,9 @@ class SignatureStorageTests(unittest.TestCase):
         row = dict(provider='official',name=path.name,size=path.stat().st_size,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         manifest = dict(generation=folder.name,files=[row])
         if profiles:manifest['profiles'] = {'website':[path.name], 'mail':[path.name]}
-        return self.manager.complete_stage(folder, manifest)
+        result = self.manager.complete_stage(folder, manifest)
+        self.manager.staging.commit(folder)  # Historical fixture, no live builder.
+        return result
 
     def collect(self):
         with self.manager.locked(), self.manager.activation_lock():return self.storage.collect()

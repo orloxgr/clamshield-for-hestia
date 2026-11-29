@@ -58,12 +58,15 @@ class SignatureStorage:
         self.journal = settings.state/'signature-cleanup.json'
         self.status = settings.state/'signature-storage.json'
 
-    def active(self):
+    def active(self, *, allow_missing=False):
         # Exactly one direct owned link, rather than Path.resolve following a
         # chain outside this tree. The directory itself is checked separately.
         with directory(self.base) as fd:
             trusted(os.fstat(fd), folder=True)
-            link = os.stat('current', dir_fd=fd, follow_symlinks=False)
+            try: link = os.stat('current', dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                if allow_missing:return None
+                raise
             if not stat.S_ISLNK(link.st_mode) or link.st_uid != os.geteuid():
                 raise EngineError('Signature cleanup needs a trusted active generation')
             name = os.readlink('current', dir_fd=fd)
@@ -74,7 +77,10 @@ class SignatureStorage:
                 name = Path(name).name
             if not GENERATION.fullmatch(name):
                 raise EngineError('Signature cleanup active pointer is invalid')
-            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try: child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except FileNotFoundError:
+                if allow_missing:return name  # Also protect a dangling active pointer.
+                raise
             try: trusted(os.fstat(child), folder=True)
             finally: os.close(child)
             return name
@@ -109,6 +115,18 @@ class SignatureStorage:
             return dict(directory=[root.st_dev, root.st_ino], files=result, folders=folders)
 
     def plan(self, name):
+        from .signature_staging import SignatureStaging
+        staging = SignatureStaging(self.settings);ownership = staging.read(self.base/name)
+        if ownership is not None and not ownership['committed']:
+            # A native connect can build under its own transition lock while
+            # another updater reaches collection. Never infer a dead writer
+            # merely because its manifest already exists.
+            staging.plan(self.base/name,self.snapshot(name))
+        try:return self.legacy_plan(name)
+        except FileNotFoundError:
+            return staging.plan(self.base/name,self.snapshot(name))
+
+    def legacy_plan(self, name):
         stage = self.base/name
         before = self.snapshot(name)
         manifest = read_json(stage/'manifest.json')
@@ -164,23 +182,30 @@ class SignatureStorage:
         for name, value in record['files'].items():
             parts = name.split('/')
             if (len(parts)>2 or (len(parts)==2 and parts[0] not in record['folders']) or
-                    not FILENAME_PATTERN.fullmatch(parts[-1]) or
+                    not self.cleanup_filename(parts[-1]) or
                     not isinstance(value, list) or len(value)!=9 or any(type(x) is not int for x in value)):
                 raise EngineError('Signature cleanup receipt has invalid file identities')
         for value in [record['directory'], *record['folders'].values()]:
             if not isinstance(value, list) or len(value)!=2 or any(type(x) is not int or x<0 for x in value):
                 raise EngineError('Signature cleanup receipt has invalid directory identities')
 
-    def remove(self, record):
+    @staticmethod
+    def cleanup_filename(name):
+        from .signature_staging import valid_name
+        return valid_name(name) and '/' not in name
+
+    def remove(self, record, *, allow_missing=False):
         self.validate_receipt(record)
         name = record['generation']
-        if name == self.active():
+        if name == self.active(allow_missing=allow_missing):
             raise EngineError('Signature cleanup refused to remove the active generation')
         try: observed = self.snapshot(name)
         except FileNotFoundError:
             # All entries and the directory may have been removed immediately
             # before a crash, while the outside receipt is still durable.
             self.journal.unlink(); sync_directory(self.settings.state)
+            from .signature_staging import SignatureStaging
+            SignatureStaging(self.settings).forget(self.base/name)
             return 0
         if (observed['directory'] != record['directory'] or
                 not set(observed['files']) <= set(record['files']) or
@@ -193,7 +218,7 @@ class SignatureStorage:
         with directory(self.base) as base_fd:
             def check_root():
                 info = os.stat(name, dir_fd=base_fd, follow_symlinks=False); trusted(info, folder=True)
-                if [info.st_dev, info.st_ino] != record['directory'] or name == self.active():
+                if [info.st_dev, info.st_ino] != record['directory'] or name == self.active(allow_missing=allow_missing):
                     raise EngineError('Signature cleanup directory identity changed')
             check_root()
             # Keep the manifest and own canary until last for ordinary readers
@@ -215,7 +240,59 @@ class SignatureStorage:
                 os.fsync(fd)
             check_root(); os.rmdir(name, dir_fd=base_fd); os.fsync(base_fd)
         self.journal.unlink(); sync_directory(self.settings.state)
+        from .signature_staging import SignatureStaging
+        SignatureStaging(self.settings).forget(stage)
         return removed_bytes
+
+    def discard(self, stage):
+        """Dispose only an uncommitted owned candidate, never an active reader."""
+        from .signature_staging import SignatureStaging
+        if stage.parent != self.base or not GENERATION.fullmatch(stage.name):
+            raise EngineError('Signature disposal leaves its owned tree')
+        if any((self.settings.state/name).exists() or (self.settings.state/name).is_symlink()
+               for name in ('signature-activation.json','native-clamav-transition.json')):
+            return False
+        if stage.name == self.active(allow_missing=True):return False
+        staging = SignatureStaging(self.settings);value = staging.read(stage)
+        if value is None or value['committed']:return False
+        try:observed = self.snapshot(stage.name)
+        except FileNotFoundError:
+            staging.forget(stage);return True
+        record = staging.plan(stage,observed,allow_live=True)
+        if self.journal.exists() or self.journal.is_symlink():
+            raise EngineError('Finish interrupted signature cleanup before discarding a build')
+        write_json(self.journal,record)
+        self.remove(record,allow_missing=True)
+        return True
+
+    def collect_builds(self):
+        """Update lock held; uncommitted, dead builders were never made readable."""
+        from .signature_staging import SignatureStaging
+        staging = SignatureStaging(self.settings)
+        if any((self.settings.state/name).exists() or (self.settings.state/name).is_symlink()
+               for name in ('signature-activation.json','native-clamav-transition.json')):return
+        staging.private_orphans()
+        if not staging.records.exists():return
+        active = self.active(allow_missing=True)
+        if self.journal.exists() or self.journal.is_symlink():
+            record = read_json(self.journal)
+            self.validate_receipt(record)
+            value = staging.read(self.base/record['generation'])
+            if value is not None and not value['committed']:
+                self.remove(record,allow_missing=True)
+            else:return  # Completed generation cleanup also needs reader exclusion.
+        for path in sorted(staging.records.glob('generation-*.json')):
+            stage = self.base/path.stem
+            if stage.name == active:continue
+            value = staging.read(stage)
+            if value is None:continue
+            try:observed = self.snapshot(stage.name)
+            except FileNotFoundError:
+                staging.forget(stage);continue
+            if value['committed']:continue
+            try:staging.plan(stage,observed)
+            except EngineError:continue  # Live builders and foreign entries stay intact.
+            self.discard(stage)
 
     def collect(self):
         """Caller holds update, worker and exclusive engine locks after commit."""

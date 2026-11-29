@@ -69,7 +69,10 @@ class NativeIntegration:
         self.settings.prepare();path=self.settings.state/'native-clamav-transition.lock'
         fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
-            NativeConfiguration.trusted(path,1024);fcntl.flock(fd,fcntl.LOCK_EX);yield
+            NativeConfiguration.trusted(path,1024)
+            from .signature_locks import acquire
+            acquire(fd,fcntl.LOCK_EX,timeout=30,message='Another native antivirus transition is still running; this operation stopped')
+            yield
         finally:os.close(fd)
 
     @staticmethod
@@ -230,6 +233,7 @@ class NativeIntegration:
             manager=Signatures(self.settings)
             value['previous_generation']=str((manager.base/'current').resolve()) if (manager.base/'current').is_symlink() else None
             write_json(self.journal,value)
+            stage=None
             try:
                 for unit,active in value['old_active'].items():
                     if active:self.system('stop',unit)
@@ -258,10 +262,12 @@ class NativeIntegration:
                 self.frontend_ready(value)
                 for unit in OLD_UNITS:self.system('disable',unit)
                 value.update(phase='active',connected_at=time.time());write_json(self.record,value)
+                manager.staging.commit(stage)
                 self.journal.unlink();sync_directory(self.settings.state)
                 return value
             except Exception:
                 self.rollback(value)
+                if stage is not None:manager.discard_stage(stage)
                 raise
 
     def frontend_ready(self,value):
@@ -313,6 +319,7 @@ class NativeIntegration:
                 self.verify_arguments(identity)
                 write_json(self.record,dict(saved,phase='active',generation=manifest['generation'],identity=identity,
                                             data_ready=True,data_error=None))
+                manager.staging.commit(stage)
                 self.journal.unlink();sync_directory(self.settings.state)
             except Exception:
                 if previous:
@@ -372,6 +379,7 @@ class NativeIntegration:
                             self.verify_arguments(identity)
                             write_json(self.record,dict(value['before'],phase='active',generation=manifest['generation'],
                                                        identity=identity,data_ready=True,data_error=None))
+                            manager.staging.commit(candidate)
                         except (OSError,ValueError,KeyError,TypeError,EngineError,subprocess.SubprocessError):
                             self.data_failure(value['before'],None)
                             self.journal.unlink();sync_directory(self.settings.state)

@@ -110,6 +110,17 @@ a failed/interrupted attempt is visible and needs an explicit retry or changed
 native input, rather than a continuous download/activation loop. Provider
 credentials, website/email selections and mail policies are retained.
 
+New generation builds record their owned directory and planned outputs before
+copying signature data. A failed build is discarded only when it is neither
+active nor referenced by an unfinished transition. The next ordinary update
+also removes abandoned builds whose recorded process has exited; live builders
+and unexpected entries are retained. Only small ownership/deletion metadata
+lives outside the signatures directory, not old database copies or catalogs.
+Signature maintenance waits at most 30 seconds for another update, 60 seconds
+for a website job, then 30 seconds for in-flight email checks before activation.
+A timeout leaves active data unchanged and reports the busy operation. It does
+not cancel scans or automatically repeat a failed activation.
+
 **Updates → Signature providers → Update schedule** lists each provider's interval in minutes, minimum, last
 attempt, last success and next permitted check, with timestamps in UTC. The
 default is 60 minutes; choose any whole-minute interval from 60 to 525600 and

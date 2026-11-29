@@ -264,6 +264,7 @@ class DualActivationTests(unittest.TestCase):
         (stage/'signature-catalog.sqlite3').unlink()
         manifest['content_sha256']=identity(manifest,1)
         (stage/'manifest.json').write_text(json.dumps(manifest));self.manager.pointer('current',stage)
+        self.manager.staging.commit(stage)  # Model an already installed generation.
         return stage,(stage/'manifest.json').read_bytes()
 
     def test_current_catalog_migration_skips_fresh_and_compatible_generations(self):
