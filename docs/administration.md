@@ -92,8 +92,23 @@ generations. A deletion receipt outside the signatures directory permits an
 interrupted cleanup to finish without retaining a signature backup. Unknown
 files, changed identities, symlinks, special files or hardlinks prevent removal
 of the affected directory and produce a storage warning in Signature updates.
-Do not remove the signatures parent to clear old versions: it also holds the
-current generation needed by the scanner and its provenance catalog.
+The signatures parent also holds the current generation and provenance catalog.
+If it is accidentally removed, **Updates → Signature providers → Update enabled
+providers** rebuilds the generation using retained configuration and verified
+downloads, fetching missing selected provider data when its interval/cooldown
+permits. **Validate and activate cached data** performs the rebuild without
+downloads when all required data is already available. No reinstall or old
+generation is required. The native ClamAV is started if it is stopped, and
+activation is confirmed with the new generation's canary before success.
+
+The panel labels missing data and unconfirmed activation. A missing shared
+generation cannot fall back to an official-only clean result. Checks remain
+incomplete while recovery is needed; selected mail delivery is preserved.
+Automatic native-data maintenance may detect the loss even when native source
+files have not changed. It makes one recovery attempt for that observed input;
+a failed/interrupted attempt is visible and needs an explicit retry or changed
+native input, rather than a continuous download/activation loop. Provider
+credentials, website/email selections and mail policies are retained.
 
 **Updates → Signature providers → Update schedule** lists each provider's interval in minutes, minimum, last
 attempt, last success and next permitted check, with timestamps in UTC. The

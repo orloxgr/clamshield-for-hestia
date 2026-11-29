@@ -83,6 +83,8 @@ def pinned(settings, engine, job_generation):
                 return
         if expected != 'ubuntu-native':
             raise EngineError('Website pinned signature generation is unavailable')
+        from .native_integration import enabled
+        if enabled(settings):raise EngineError('Shared native signature data is missing; rebuild the active generation')
         content = manager.read_daemon_config(manager.website_config)
         import re
         if re.findall(r'^DatabaseDirectory\s+(.+)$', content, re.M) != ['/var/lib/clamav']:

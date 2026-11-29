@@ -25,19 +25,34 @@ class NativeUpdateTests(unittest.TestCase):
 
     def test_new_native_data_is_detected_and_unsafe_files_never_become_an_acknowledged_source(self):
         first=self.updates.fingerprint();self.updates.record(first,'active',generation='generation-fixture')
-        self.assertFalse(self.updates.changed())
-        (self.native/'daily.cvd').write_bytes(b'Updated native metadata fixture');self.assertTrue(self.updates.changed())
+        with patch('clamshield.signatures.Signatures.missing_data',return_value=False):
+            self.assertFalse(self.updates.changed())
+            (self.native/'daily.cvd').write_bytes(b'Updated native metadata fixture');self.assertTrue(self.updates.changed())
         (self.native/'extra.hdb').symlink_to(self.native/'main.cvd')
         with self.assertRaises(EngineError):self.updates.fingerprint()
 
     def test_failed_automatic_import_is_not_repeated_for_the_same_source_but_explicit_retry_is_allowed(self):
         manager=Mock();manager.locked.return_value.__enter__=Mock();manager.locked.return_value.__exit__=Mock(return_value=False)
+        manager.missing_data.return_value=False
         manager.stage_native_refresh.side_effect=EngineError('Invalid native database')
         with patch('clamshield.signatures.Signatures',return_value=manager):
             for _ in range(2):
                 with self.assertRaises(EngineError):self.updates.ingest()
                 self.assertEqual('error',self.updates.read()['phase']);self.assertFalse(self.updates.changed())
         self.assertEqual(2,manager.stage_native_refresh.call_count)
+
+    def test_data_loss_gets_one_automatic_rebuild_attempt_and_failure_does_not_loop(self):
+        source=self.updates.fingerprint();self.updates.record(source,'active',generation='generation-fixture')
+        manager=Mock();manager.missing_data.return_value=True;manager.update.side_effect=EngineError('fixture download failure')
+        with patch('clamshield.signatures.Signatures',return_value=manager):
+            self.assertTrue(self.updates.changed())
+            with self.assertRaises(EngineError):self.updates.ingest()
+            self.assertFalse(self.updates.changed())
+            self.assertTrue(self.updates.read()['missing_data_attempted'])
+            with self.assertRaises(EngineError):self.updates.ingest()  # An explicit retry is allowed.
+            self.assertEqual(2,manager.update.call_count);self.assertFalse(self.updates.changed())
+            (self.native/'daily.cvd').write_bytes(b'New observed native generation')
+            self.assertTrue(self.updates.changed())
 
     def test_running_native_freshclam_prevents_any_custom_or_parallel_official_downloader(self):
         native_config=self.root/'freshclam.conf';native_config.write_text('DatabaseDirectory '+str(self.native)+'\n');native_config.chmod(0o644)

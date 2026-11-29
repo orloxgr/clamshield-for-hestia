@@ -68,11 +68,26 @@ class NativeUpdates:
         source=self.fingerprint();previous=self.read()
         # One automatic attempt per observed input. A failure remains visible;
         # explicit maintenance can retry it without an automatic error loop.
-        return previous is None or previous.get('source')!=source
+        if previous is None or previous.get('source')!=source:return True
+        from .signatures import Signatures
+        if Signatures(self.settings).missing_data():
+            return not (previous.get('missing_data_attempted') is True and previous.get('phase') in ('checking','error'))
+        return False
 
     def ingest(self):
         from .signatures import Signatures
         manager=Signatures(self.settings)
+        if manager.missing_data():
+            # Native data may be unchanged while the generated directory was
+            # lost. Rebuild all configured selections, rather than requiring
+            # the vanished manifest to preserve supplemental data.
+            source=self.fingerprint();self.record(source,'checking',missing_data_attempted=True)
+            try:result=manager.update('all')
+            except Exception:
+                self.record(source,'error',missing_data_attempted=True,
+                            error='Signature rebuild failed; review maintenance history and retry explicitly')
+                raise
+            return dict(result,native_import=True,recovered_missing=True)
         with manager.locked():
             source=self.fingerprint();self.record(source,'checking');stage=None
             try:

@@ -94,6 +94,8 @@ class NativeIntegration:
         value=self.read()
         if value is None or value.get('phase') not in (('connecting','active') if transition else ('active',)):
             raise EngineError('Native ClamAV integration is not ready')
+        if not transition and value.get('data_ready',True) is False:
+            raise EngineError('Signature data needs rebuilding; update enabled providers')
         config=configuration(self.config)
         for key,expected in value['required'].items():
             if config.get(key)!=expected:raise EngineError('Native ClamAV setting changed: '+key)
@@ -297,24 +299,40 @@ class NativeIntegration:
             saved=self.read()
             if saved is None or saved['phase']!='active' or self.journal.exists():
                 raise Conflict('Native ClamAV is not ready for data activation')
-            previous=(manager.base/'current').resolve()
-            journal=dict(saved,operation='generation',before=saved,previous_generation=str(previous),candidate=str(stage))
+            old=manager.manifest()
+            previous=((manager.base/'current').resolve() if old and not manager.missing_data(old)
+                      and saved.get('data_ready',True) else None)
+            journal=dict(saved,operation='generation',before=saved,previous_generation=str(previous) if previous else None,candidate=str(stage))
             write_json(self.journal,journal)
             try:
                 write_json(self.record,dict(saved,phase='updating'))
-                manager.pointer('current',stage);self.system('reload',UNIT)
+                manager.pointer('current',stage)
+                if self.active(UNIT):self.system('reload',UNIT)
+                else:self.system('start','clamav-daemon.socket',UNIT)
                 identity=self.ready(manifest)
-                write_json(self.record,dict(saved,phase='active',generation=manifest['generation'],identity=identity))
+                self.verify_arguments(identity)
+                write_json(self.record,dict(saved,phase='active',generation=manifest['generation'],identity=identity,
+                                            data_ready=True,data_error=None))
                 self.journal.unlink();sync_directory(self.settings.state)
             except Exception:
-                manager.pointer('current',previous);self.system('reload',UNIT)
-                self.ready(manager.manifest());write_json(self.record,saved)
+                if previous:
+                    manager.pointer('current',previous);self.system('reload',UNIT)
+                    self.ready(manager.manifest());write_json(self.record,saved)
+                else:
+                    # With lost data there is nothing to restore. Keep the
+                    # validated candidate for one explicit activation attempt,
+                    # expose unavailable protection and stop automatic recovery.
+                    self.data_failure(saved,manifest.get('generation'))
                 self.journal.unlink();sync_directory(self.settings.state)
                 raise
             # A committed generation is final. Cleanup failure must never enter
             # the pre-commit abort path and restore data it may have removed.
             manager.collect_locked()
             return manifest
+
+    def data_failure(self,before,generation):
+        write_json(self.record,dict(before,phase='active',generation=generation,data_ready=False,
+                                   data_error='Signature rebuild did not activate; update enabled providers to retry'))
 
     def recover(self):
         with self.locked():
@@ -324,9 +342,41 @@ class NativeIntegration:
                 from .signatures import Signatures
                 manager=Signatures(self.settings)
                 with manager.activation_lock():
-                    manager.pointer('current',Path(value['previous_generation']));self.system('reload',UNIT)
-                    self.ready(manager.manifest());write_json(self.record,value['before'])
-                    self.journal.unlink();sync_directory(self.settings.state)
+                    previous=value.get('previous_generation')
+                    if previous:
+                        from .signature_storage import read_json
+                        old=Path(previous)
+                        if old.parent!=manager.base or old.is_symlink():raise EngineError('Interrupted signature target leaves its owned directory')
+                        try:old_manifest=read_json(old/'manifest.json')
+                        except FileNotFoundError:previous=None
+                        else:
+                            if manager.missing_data(old_manifest):previous=None
+                    if previous:
+                        manager.pointer('current',Path(previous));self.system('reload',UNIT)
+                        self.ready(manager.manifest());write_json(self.record,value['before'])
+                        self.journal.unlink();sync_directory(self.settings.state)
+                    else:
+                        try:
+                            from .signature_storage import read_json
+                            candidate=Path(value['candidate'])
+                            if candidate.parent!=manager.base or candidate.is_symlink():
+                                raise EngineError('Interrupted signature candidate leaves its owned directory')
+                            manifest=read_json(candidate/'manifest.json')
+                            manager.verify_data(candidate,manifest)
+                            from .signature_catalog import SignatureCatalog
+                            with SignatureCatalog(candidate,manifest):pass
+                            manager.pointer('current',candidate)
+                            if self.active(UNIT):self.system('reload',UNIT)
+                            else:self.system('start','clamav-daemon.socket',UNIT)
+                            identity=self.ready(manifest)
+                            self.verify_arguments(identity)
+                            write_json(self.record,dict(value['before'],phase='active',generation=manifest['generation'],
+                                                       identity=identity,data_ready=True,data_error=None))
+                        except (OSError,ValueError,KeyError,TypeError,EngineError,subprocess.SubprocessError):
+                            self.data_failure(value['before'],None)
+                            self.journal.unlink();sync_directory(self.settings.state)
+                            raise EngineError('Interrupted signature rebuild could not finish; update enabled providers to retry') from None
+                        self.journal.unlink();sync_directory(self.settings.state)
             elif value['operation']=='connect':self.rollback(value)
             else:
                 self.finish_disconnect(value)

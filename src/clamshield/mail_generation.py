@@ -34,6 +34,8 @@ class GenerationMailScanner:
 
     def _legacy_official(self):
         """Existing official-only lab installs remain explicit, never a fallback."""
+        from .native_integration import enabled
+        if enabled(self.settings):raise EngineError('Shared native signature data is missing; rebuild the active generation')
         path = Path('/etc/clamshield/mail-clamd.conf'); info = path.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
             raise EngineError('Mail ClamAV configuration is not trusted')

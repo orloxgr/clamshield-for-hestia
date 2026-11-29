@@ -130,6 +130,8 @@ establish active scanning coverage or access to a public blocklist.
 - Provider health, staged validation, authenticated feed verification where
   available and retained provenance. Successful ClamAV updates keep one active
   generation and remove obsolete owned generations; signature rollback is not offered.
+- Missing generated signature data can be rebuilt from Updates without a
+  reinstall, preserving provider credentials and website/email selections.
 - YARA Forge Core, Extended and Full; managed web hosting sources and local
   or additional sources, with license/version/dependency receipts.
 - Configure website YARA scanning, file limits, update profile and additional

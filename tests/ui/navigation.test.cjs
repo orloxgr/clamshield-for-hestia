@@ -226,6 +226,23 @@ test('provider state, automatic updates and all timing controls live only in Upd
     assert.ok(settings.querySelector('[name=si_key]'));assert.ok(settings.querySelector('[name=si_enabled]'));
   }finally{await f.close();}
 });
+
+test('missing signature data and unconfirmed activation show the appropriate explicit recovery action without rollback',async()=>{
+  for(const missing of [true,false]){
+    const f=fixture({hash:'#updates/providers',change:v=>{
+      v.signatures.data_missing=missing;v.signatures.configured=!missing;v.signatures.activation_required=!missing;
+    }});
+    try{
+      const updates=f.document.querySelector('[data-page=providers]');
+      assert.match(updates.textContent,missing?/Active signature data is missing/:/Signature data has not been confirmed active/);
+      assert.equal(updates.querySelector('[data-action="signatures-rollback"]'),null);
+      assert.equal(f.requests.filter(r=>r.action.startsWith('signatures-')).length,0);
+      updates.querySelector(missing?'#cs-signature-update':'[data-action="signatures-activate"]').click();await settle();
+      const requests=f.requests.filter(r=>r.action.startsWith('signatures-'));assert.equal(requests.length,1);
+      assert.equal(requests[0].action,missing?'signatures-update':'signatures-activate');
+    }finally{await f.close();}
+  }
+});
 test('saving an update schedule keeps settings drafts, updates saved timing and shows a local receipt',async()=>{
   let finish;const f=fixture({hash:'#updates/providers',api:()=>new Promise(resolve=>finish=resolve)});
   try{

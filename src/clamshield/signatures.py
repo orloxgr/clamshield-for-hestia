@@ -47,9 +47,15 @@ class Signatures:
         if self.base.is_symlink():
             raise ClamShieldError('Unexpected signatures directory')
         self.base.mkdir(mode=0o755, exist_ok=True)
-        with (self.settings.state / 'signature-update.lock').open('a+b') as lock:
+        from .paths import directory
+        from .signature_storage import trusted
+        with directory(self.base) as folder:trusted(os.fstat(folder),folder=True)
+        lock=os.open(self.settings.state/'signature-update.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        try:
+            trusted(os.fstat(lock))
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
+        finally:os.close(lock)
 
     @contextmanager
     def activation_lock(self):
@@ -119,6 +125,7 @@ class Signatures:
                     files.extend(p.name for p in cache.iterdir() if re.fullmatch(r'(main|daily|bytecode)-\d+\.cvd\.sign', p.name))
                 elif name == 'local':
                     cache = self.settings.state / 'local-signatures'
+                    if cache.is_symlink():raise EngineError('Local signature directory is not trusted')
                     files = sorted(p.name for p in cache.iterdir()) if cache.exists() else []
                 else:
                     cache = self.fetch.cache(name)
@@ -127,7 +134,10 @@ class Signatures:
                     if '/' in filename or '\\' in filename or filename.startswith('.'):
                         raise ClamShieldError('Invalid signature filename')
                     destination = stage / (filename if name == 'official' else name + '--' + filename)
-                    digest = regular_copy(cache / filename, destination)
+                    source=cache/filename
+                    if not source.exists() and not source.is_symlink():
+                        raise ClamShieldError(name+' database '+filename+' is missing; update this provider when its next download is permitted')
+                    digest = regular_copy(source, destination)
                     if name == 'sanesecurity':
                         signature = stage / (destination.name + '.sig')
                         regular_copy(cache / (filename + '.sig'), signature, maximum=1024**2)
@@ -178,7 +188,7 @@ class Signatures:
                 previous.get('profiles')==manifest.get('profiles') and previous.get('providers')==manifest.get('providers') and
                 {row['name']:row for row in previous['files']}=={row['name']:row for row in manifest['files']})
             if (same_data and
-                    previous.get('catalog',{}).get('policy')==CATALOG_POLICY):
+                    previous.get('catalog',{}).get('policy')==CATALOG_POLICY and not self.missing_data(previous)):
                 active=(self.base/'current').resolve()
                 self.verify_data(active,previous)
                 with SignatureCatalog(active,previous):pass
@@ -285,13 +295,56 @@ class Signatures:
             canary.unlink(missing_ok=True)
 
     def manifest(self, path=None):
+        from .signature_storage import read_json, GENERATION
         pointer = path or self.base / 'current'
         if not pointer.is_symlink():
+            if pointer.exists():raise EngineError('Unexpected signature generation pointer; left unchanged')
             return None
-        target = pointer.resolve()
-        if target.parent != self.base or not target.name.startswith('generation-'):
+        link=pointer.lstat()
+        if link.st_uid!=os.geteuid() or self.base.resolve()!=self.base:
+            raise EngineError('Signature generation pointer is not trusted')
+        target=Path(os.readlink(pointer))
+        if not target.is_absolute():target=self.base/target
+        if target.parent != self.base or not GENERATION.fullmatch(target.name) or target.is_symlink():
             raise ClamShieldError('Unexpected signatures generation pointer')
-        return json.loads((target / 'manifest.json').read_text())
+        try:
+            from .paths import directory
+            from .signature_storage import trusted
+            with directory(target) as fd:trusted(os.fstat(fd),folder=True)
+            manifest=read_json(target/'manifest.json')
+        except FileNotFoundError:return None
+        if not isinstance(manifest,dict) or manifest.get('generation')!=target.name:
+            raise EngineError('Signature generation manifest does not match its directory')
+        return manifest
+
+    def missing_data(self, manifest=None):
+        """Missing generated data can be rebuilt; hostile paths remain errors."""
+        from .signature_storage import FILENAME_PATTERN, trusted
+        manifest=self.manifest() if manifest is None else manifest
+        if manifest is None:return True
+        if not manifest.get('catalog'):return True
+        if manifest['catalog'].get('name')!='signature-catalog.sqlite3':raise EngineError('Invalid signature catalog filename')
+        required={'manifest.json','clamshield-generation.hdb',manifest['catalog']['name']}
+        names=manifest.get('files',[])
+        if not isinstance(names,list):raise EngineError('Invalid signature generation file list')
+        for row in names:
+            if not isinstance(row,dict) or not isinstance(row.get('name'),str) or not FILENAME_PATTERN.fullmatch(row['name']):
+                raise EngineError('Invalid signature generation filename')
+            required.add(row['name'])
+            if row.get('provider')=='sanesecurity':required.add(row['name']+'.sig')
+        if 'profiles' in manifest and not profiles.shared(manifest):
+            profiles.validate_selection(manifest)
+            for purpose, selected in manifest['profiles'].items():
+                required.update(purpose+'/'+name for name in selected+['clamshield-generation.hdb'])
+                required.update(purpose+'/'+row['name']+'.sig' for row in names
+                                if row.get('provider')=='sanesecurity' and row['name'] in selected)
+        stage=self.base/manifest['generation']
+        from .paths import parent
+        for name in required:
+            try:
+                with parent(stage,name) as (fd,leaf):trusted(os.stat(leaf,dir_fd=fd,follow_symlinks=False))
+            except FileNotFoundError:return True
+        return False
 
     def pointer(self, name, target):
         path = self.base / name
@@ -507,6 +560,13 @@ class Signatures:
 
     def migrate_current(self):
         """Rebuild a retained legacy generation without downloads or in-place edits."""
+        from .native_integration import NativeIntegration,enabled
+        if enabled(self.settings):
+            current=self.manifest();native=NativeIntegration(self.settings).read()
+            missing=current is None or (current.get('catalog') and self.missing_data(current))
+            if native and native.get('phase')=='active' and (missing or native.get('data_ready',True) is False):
+                result=self.update('all')
+                return dict(generation=result['generation'],catalog_policy=result['catalog']['policy'],recovered_missing=True)
         with self.locked():
             if (self.settings.state/'signature-activation.json').exists():
                 raise Conflict('Recover interrupted database activation before catalog migration')
@@ -531,9 +591,20 @@ class Signatures:
         with self.locked():
             if (self.settings.state / 'signature-activation.json').exists():
                 raise Conflict('An interrupted database activation requires recovery')
-            config = self.providers.read()
-            from .native_integration import enabled
+            from .native_integration import enabled,NativeIntegration
             native_mode=enabled(self.settings)
+            if native_mode:
+                native=NativeIntegration(self.settings)
+                if native.journal.exists() or native.journal.is_symlink():
+                    try:native.recover()
+                    except EngineError:
+                        # Lost transition data is not an activation retry: the
+                        # old attempt is terminal and this explicit update can
+                        # construct a fresh candidate. Retain real activation
+                        # failures for review rather than retrying them here.
+                        if native.journal.exists() or not self.missing_data():raise
+                    if native.read() is None:raise Conflict('Reconnect native ClamAV before rebuilding signatures')
+            config = self.providers.read()
             if not native_mode:self.seed_official()
             if acquire:
                 for name in ('official', 'securiteinfo', 'sanesecurity'):
@@ -545,10 +616,17 @@ class Signatures:
                 native_updates=NativeUpdates(self.settings);native_source=native_updates.fingerprint()
             stage, manifest = self.stage(config, reuse_current=True)
             if stage is None:
+                recovered=False
+                if native_mode:
+                    from .native_integration import NativeIntegration
+                    if NativeIntegration(self.settings).read().get('data_ready',True) is False:
+                        self.activate((self.base/'current').resolve(),manifest);recovered=True
                 if native_mode and native_updates.fingerprint()==native_source:
                     native_updates.record(native_source,'active',generation=manifest['generation'])
-                with self.activation_lock():self.collect_locked()
-                return {'changed': False, 'catalog_reused': True, **manifest}
+                if not recovered:
+                    with self.activation_lock():self.collect_locked()
+                if recovered:self.providers.status('activation',state='active',last_success=time.time(),generation=manifest['generation'],error=None)
+                return {'changed': False, 'catalog_reused': True, 'recovered':recovered, **manifest}
             result = self.activate(stage, manifest)
             if native_mode and native_updates.fingerprint()==native_source:
                 native_updates.record(native_source,'active',generation=manifest['generation'])
@@ -600,4 +678,8 @@ class Signatures:
 
     def status(self):
         manifest = self.manifest()
-        return {'configured': bool(manifest), **(manifest or {})}
+        missing=self.missing_data(manifest) if manifest else True
+        from .native_integration import NativeIntegration,enabled
+        native=NativeIntegration(self.settings).read() if enabled(self.settings) else None
+        return {**(manifest or {}),'configured': bool(manifest) and not missing,'data_missing':missing,
+                'activation_required':bool(native and native.get('data_ready',True) is False)}

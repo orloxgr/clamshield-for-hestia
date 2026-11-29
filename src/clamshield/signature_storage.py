@@ -136,8 +136,8 @@ class SignatureStorage:
                 expected |= {purpose+'/'+item for item in names + ['clamshield-generation.hdb']}
                 expected |= {purpose+'/'+row['name']+'.sig' for row in files
                              if row['provider']=='sanesecurity' and row['name'] in names}
-        if set(before['files']) != expected or set(before['folders']) != expected_folders:
-            raise EngineError('Unexpected or missing generation entries; signature cleanup left unchanged')
+        if not set(before['files']) <= expected or not set(before['folders']) <= expected_folders:
+            raise EngineError('Unexpected generation entries; signature cleanup left unchanged')
         # The own canary binds a complete legacy generation to its manifest;
         # scanning hundreds of GB of obsolete payloads is not necessary to
         # delete their protected, inode-bound files after excluding readers.
