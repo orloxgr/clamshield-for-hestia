@@ -908,3 +908,11 @@ of exiting on a probe timeout or execution error. Its runtime status retains
 bounded exception types, phases and source locations for maintenance failures;
 fatal service errors also write these diagnostics to the service journal.
 Message content and exception text are excluded from those diagnostics.
+
+New signature provenance catalogs store each source/category explanation once
+and reference it from the signature names. Provider hashes, name collisions,
+website/email selections and conservative handling of unknown names remain
+unchanged. The normal installer rebuilds an older catalog from its validated
+database files; it does not need to download those databases again just to
+change the catalog format. The older immutable format remains readable during
+that handoff. Catalog disk bytes are separate from native ClamAV resident RAM.

@@ -2,6 +2,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import Mock,patch
@@ -76,6 +77,31 @@ class SignatureReuse(unittest.TestCase):
         self.assertTrue(result['changed']);self.assertNotEqual(self.active.name,result['generation'])
         self.assertEqual(self.manifest['content_sha256'],result['content_sha256']);activate.assert_called_once()
         self.assertIn('catalog',result);self.assert_original()
+
+    def test_previous_catalog_format_verifies_during_handoff_and_rebuilds_compact(self):
+        from clamshield.signature_profiles import identity
+        path = self.active/'signature-catalog.sqlite3'
+        with SignatureCatalog(self.active, self.manifest) as catalog:
+            rows = list(catalog.db.execute('SELECT name,source_id,detail FROM signatures JOIN origins ON origins.id=origin_id'))
+        self.manifest['catalog']['policy'] = 1
+        self.manifest['content_sha256'] = identity(self.manifest, 1)
+        path.unlink()
+        with sqlite3.connect(path) as db:
+            db.executescript('''CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+              CREATE TABLE signatures(name TEXT NOT NULL,source_id TEXT NOT NULL,detail TEXT NOT NULL,
+                PRIMARY KEY(name,source_id)) WITHOUT ROWID;''')
+            db.executemany('INSERT INTO metadata VALUES(?,?)',
+                [('policy','1'),('generation',self.active.name),('content_sha256',self.manifest['content_sha256'])])
+            db.executemany('INSERT INTO signatures VALUES(?,?,?)',rows)
+        self.manifest['catalog'].update(size=path.stat().st_size,sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        (self.active/'manifest.json').write_text(json.dumps(self.manifest))
+        self.original_manifest = (self.active/'manifest.json').read_bytes()
+        self.manager.verify_data(self.active,self.manifest)
+        stage, compact = self.capture(reuse_current=True)
+        self.assertIsNotNone(stage);self.assertEqual(2,compact['catalog']['policy'])
+        with SignatureCatalog(stage,compact) as catalog:
+            self.assertEqual('local',catalog.resolve('Reuse.Positive.UNOFFICIAL')['provider'])
+        self.assert_original()
 
     def test_current_engine_validation_failure_never_reuses_old_catalog(self):
         with patch.object(self.manager,'validate',side_effect=EngineError('Current engine rejects the data')),\

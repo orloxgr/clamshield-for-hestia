@@ -41,7 +41,8 @@ def _hash(path):
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
-POLICY = 1
+POLICY = 2
+READ_POLICIES = (1, POLICY)
 FILENAME = 'signature-catalog.sqlite3'
 MAX_NAMES = 8_000_000
 MAX_OUTPUT = 256 * 1024**2
@@ -143,9 +144,11 @@ def build(stage, manifest):
     count = 0; categories = {name: 0 for name in PRIORITY}
     try:
         db.executescript('''PRAGMA journal_mode=DELETE;
+          PRAGMA foreign_keys=ON;
           CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-          CREATE TABLE signatures(name TEXT NOT NULL,source_id TEXT NOT NULL,detail TEXT NOT NULL,
-            PRIMARY KEY(name,source_id)) WITHOUT ROWID;''')
+          CREATE TABLE origins(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL,detail TEXT NOT NULL);
+          CREATE TABLE signatures(name TEXT NOT NULL,origin_id INTEGER NOT NULL REFERENCES origins(id),
+            PRIMARY KEY(name,origin_id)) WITHOUT ROWID;''')
         db.executemany('INSERT INTO metadata VALUES(?,?)',
             [('policy', str(POLICY)), ('generation', manifest['generation']), ('content_sha256', manifest['content_sha256'])])
         for row in manifest['files']:
@@ -175,7 +178,7 @@ def build(stage, manifest):
                 continue  # Preserve opaque native formats; their hits remain conservative baseline detections.
             else:
                 raise EngineError('Generation contains an unsupported provenance format')
-            batch = []
+            batch = []; origins = {}
             for signature in names:
                 # Legacy upstream names can contain punctuation outside the
                 # current naming guideline. ClamAV validation is authoritative;
@@ -183,14 +186,21 @@ def build(stage, manifest):
                 if not 1 <= len(signature) <= 512 or any(ord(c) < 32 or ord(c) == 127 for c in signature):
                     raise EngineError('Database contains an invalid signature name')
                 category, basis = classify(provider, filename, signature)
-                origin = dict(provider=provider, source_id=name, source_version=row['sha256'],
-                              category=category, classification_basis=basis)
-                batch.append((signature, name, encode(origin))); categories[category] += 1; count += 1
+                # A feed has only a few source/category combinations. Keep its
+                # hash, provider and classification explanation once, rather
+                # than duplicating their JSON for millions of signature names.
+                key = (category, basis)
+                if key not in origins:
+                    origin = dict(provider=provider, source_id=name, source_version=row['sha256'],
+                                  category=category, classification_basis=basis)
+                    origins[key] = db.execute('INSERT INTO origins(source_id,detail) VALUES(?,?)',
+                                              (name, encode(origin))).lastrowid
+                batch.append((signature, origins[key])); categories[category] += 1; count += 1
                 if count > MAX_NAMES:
                     raise EngineError('Signature catalog exceeds its bounded name allowance')
                 if len(batch) == 1000:
-                    db.executemany('INSERT OR IGNORE INTO signatures VALUES(?,?,?)', batch); batch = []
-            db.executemany('INSERT OR IGNORE INTO signatures VALUES(?,?,?)', batch)
+                    db.executemany('INSERT OR IGNORE INTO signatures VALUES(?,?)', batch); batch = []
+            db.executemany('INSERT OR IGNORE INTO signatures VALUES(?,?)', batch)
         db.commit()
         if db.execute('PRAGMA integrity_check').fetchone()[0] != 'ok':
             raise EngineError('Signature catalog integrity check failed')
@@ -210,7 +220,8 @@ class SignatureCatalog:
     def __init__(self, stage, manifest):
         self.stage, self.manifest = Path(stage), manifest
         record = manifest.get('catalog', {})
-        if record.get('name') != FILENAME or record.get('policy') != POLICY:
+        self.policy = record.get('policy')
+        if record.get('name') != FILENAME or type(self.policy) is not int or self.policy not in READ_POLICIES:
             raise EngineError('Database generation needs a compatible provenance catalog')
         self.fd = os.open(self.stage / FILENAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         self.db = None
@@ -223,7 +234,7 @@ class SignatureCatalog:
             self.db = sqlite3.connect('file:/proc/self/fd/' + str(self.fd) + '?mode=ro&immutable=1', uri=True)
             self.db.execute('PRAGMA query_only=ON')
             metadata = dict(self.db.execute('SELECT key,value FROM metadata'))
-            if metadata != dict(policy=str(POLICY), generation=manifest['generation'], content_sha256=manifest['content_sha256']):
+            if metadata != dict(policy=str(self.policy), generation=manifest['generation'], content_sha256=manifest['content_sha256']):
                 raise EngineError('Signature catalog belongs to another generation')
             current = (self.stage / FILENAME).lstat()
             for checked in (os.fstat(self.fd), current):
@@ -244,6 +255,19 @@ class SignatureCatalog:
     def __exit__(self, *_args):
         self.close()
 
+    def origins(self, name, *, sources=None):
+        # Read the old immutable format during the installer handoff only;
+        # all new builds use the compact format and the installer rebuilds old
+        # generations. Lookup results retain the exact same provenance shape.
+        table = ('signatures' if self.policy == 1 else
+                 'signatures JOIN origins ON origins.id=signatures.origin_id')
+        clause = '' if sources is None else ' AND source_id IN (' + ','.join('?' for _ in sources) + ')'
+        rows = list(self.db.execute('SELECT source_id,detail FROM ' + table +
+                    ' WHERE name=?' + clause + ' ORDER BY source_id LIMIT 33', (name, *(sources or []))))
+        if len(rows) > 32:
+            raise EngineError('Signature provenance collision limit exceeded')
+        return rows
+
     def selected(self,signature,*,sources):
         """Ignore only known names belonging exclusively to unselected feeds.
 
@@ -253,8 +277,7 @@ class SignatureCatalog:
         if sources is None:return self.resolve(signature)
         if isinstance(signature,str) and signature.endswith('.UNOFFICIAL'):
             name=signature.removesuffix('.UNOFFICIAL')
-            available={row[0] for row in self.db.execute('SELECT source_id FROM signatures WHERE name=? LIMIT 33',(name,))}
-            if len(available)>32:raise EngineError('Signature provenance collision limit exceeded')
+            available={row[0] for row in self.origins(name)}
             if available and not available.intersection(sources):return None
         return self.resolve(signature,sources=sources)
 
@@ -263,11 +286,7 @@ class SignatureCatalog:
             raise EngineError('Invalid signature lookup')
         if signature.endswith('.UNOFFICIAL'):
             name = signature.removesuffix('.UNOFFICIAL')
-            clause = '' if sources is None else ' AND source_id IN (' + ','.join('?' for _ in sources) + ')'
-            rows = list(self.db.execute('SELECT detail FROM signatures WHERE name=?' + clause + ' ORDER BY source_id LIMIT 33', (name, *(sources or []))))
-            if len(rows) > 32:
-                raise EngineError('Signature provenance collision limit exceeded')
-            origins = [json.loads(row[0]) for row in rows]
+            origins = [json.loads(row[1]) for row in self.origins(name, sources=sources)]
             if len(origins) == 1:
                 return validate_origin(origins[0] | {'attribution': 'exact-database-name', 'origins': origins})
             if origins:

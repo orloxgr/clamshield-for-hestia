@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 import tempfile
 import unittest
@@ -80,6 +81,57 @@ class CatalogTests(unittest.TestCase):
             scan = dict(complete=True, errors=[], spam_score=0, detections=[dict(engine='clamav', signature='Shared.Name.UNOFFICIAL', **result)])
             decision = evaluate(policy, scan, sender='', sha256='b'*64)
             self.assertEqual('reject', decision['action']); self.assertEqual(result['origins'], decision['detections'][0]['origins'])
+
+    def legacy_catalog(self, destination, metadata, rows):
+        with sqlite3.connect(destination) as db:
+            db.executescript('''CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+              CREATE TABLE signatures(name TEXT NOT NULL,source_id TEXT NOT NULL,detail TEXT NOT NULL,
+                PRIMARY KEY(name,source_id)) WITHOUT ROWID;''')
+            db.executemany('INSERT INTO metadata VALUES(?,?)', metadata.items())
+            db.executemany('INSERT INTO signatures VALUES(?,?,?)', rows)
+
+    def test_compact_and_legacy_catalogs_return_identical_scoped_and_ambiguous_results(self):
+        for provider, name in [('sanesecurity','phish.ndb'),('securiteinfo','spam_marketing.ndb'),('local','malware.ndb')]:
+            self.add(provider, name, 'Shared.Name:0:*:4142434445464748\nSanesecurity.Phishing.Bank:0:*:4142434445464749\n')
+        with self.finish() as catalog:
+            lookups = [(name, sources) for name in ('Shared.Name.UNOFFICIAL','Sanesecurity.Phishing.Bank.UNOFFICIAL',
+                        'Missing.UNOFFICIAL','Official.Name','Heuristics.Phishing.Test')
+                       for sources in (None, [], ['securiteinfo--spam_marketing.ndb'], ['local--malware.ndb'])]
+            expected = [catalog.selected(name, sources=sources) for name, sources in lookups]
+            metadata = dict(catalog.db.execute('SELECT key,value FROM metadata')); metadata['policy'] = '1'
+            rows = list(catalog.db.execute('SELECT name,source_id,detail FROM signatures JOIN origins ON origins.id=origin_id'))
+            # The mixed feed has both phishing and conservative-malware groups.
+            self.assertEqual(4, catalog.db.execute('SELECT count(*) FROM origins').fetchone()[0])
+        path = self.stage/'signature-catalog.sqlite3'; path.unlink()
+        self.legacy_catalog(path, metadata, rows); path.chmod(0o644)
+        self.manifest['catalog'].update(policy=1, size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+        with SignatureCatalog(self.stage, self.manifest) as catalog:
+            self.assertEqual(expected, [catalog.selected(name, sources=sources) for name, sources in lookups])
+
+    def test_compact_catalog_avoids_per_name_json_storage_at_realistic_feed_scale(self):
+        count = 20_000
+        self.add('securiteinfo','spam_marketing.ndb', ''.join(
+            'Storage.Fixture.%08d:0:*:4142434445464748\n' % number for number in range(count)))
+        with self.finish() as catalog:
+            self.assertEqual(count, catalog.db.execute('SELECT count(*) FROM signatures').fetchone()[0])
+            self.assertEqual(1, catalog.db.execute('SELECT count(*) FROM origins').fetchone()[0])
+            metadata = dict(catalog.db.execute('SELECT key,value FROM metadata')); metadata['policy'] = '1'
+            origin = catalog.db.execute('SELECT source_id,detail FROM origins').fetchone()
+            path = self.stage/'legacy-size.sqlite3'
+            self.legacy_catalog(path, metadata, (('Storage.Fixture.%08d' % number, *origin) for number in range(count)))
+            compact_bytes = (self.stage/'signature-catalog.sqlite3').stat().st_size
+            self.assertLess(compact_bytes, path.stat().st_size * .35)
+            for number in (0, count//2, count-1):
+                result = catalog.resolve('Storage.Fixture.%08d.UNOFFICIAL' % number)
+                self.assertEqual('spam', result['category']); self.assertEqual(self.manifest['files'][0]['sha256'], result['source_version'])
+
+    def test_compact_catalog_retains_the_collision_bound_before_selection(self):
+        for number in range(33):
+            self.add('local', 'source%d.ndb' % number, 'Collision.Name:0:*:4142434445464748\n')
+        with self.finish() as catalog:
+            with self.assertRaises(EngineError): catalog.resolve('Collision.Name.UNOFFICIAL')
+            with self.assertRaises(EngineError): catalog.selected('Collision.Name.UNOFFICIAL', sources=[])
+            self.assertEqual('local--source0.ndb', catalog.resolve('Collision.Name.UNOFFICIAL', sources=['local--source0.ndb'])['source_id'])
 
     def test_clamav_yara_names_are_catalogued_even_when_sigtool_lists_none(self):
         self.add('local','custom.yara','rule Benign_Yara_Fixture { strings: $a="INERT_CLAMSHIELD_CATALOG_YARA" condition: $a }')

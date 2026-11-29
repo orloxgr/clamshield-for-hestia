@@ -19,7 +19,7 @@ from .errors import ClamShieldError, Conflict, EngineError
 from .provider_fetch import Fetch, regular_copy
 from .providers import Providers
 from .provider_catalog import MAX_DATABASE_BYTES
-from .signature_catalog import build as build_catalog, POLICY as CATALOG_POLICY, SignatureCatalog, engine_lock
+from .signature_catalog import build as build_catalog, POLICY as CATALOG_POLICY, READ_POLICIES, SignatureCatalog, engine_lock
 from . import signature_profiles as profiles
 
 
@@ -391,7 +391,8 @@ class Signatures:
         folder = stage.stat()
         if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != os.geteuid() or folder.st_mode & 0o022:
             raise EngineError('Signature generation directory is untrusted')
-        if profiles.identity(manifest, CATALOG_POLICY) != manifest['content_sha256']:
+        policy = manifest.get('catalog', {}).get('policy', CATALOG_POLICY)
+        if type(policy) is not int or policy not in READ_POLICIES or profiles.identity(manifest, policy) != manifest['content_sha256']:
             raise EngineError('Signature generation manifest identity changed')
         names = set()
         for row in manifest['files']:
