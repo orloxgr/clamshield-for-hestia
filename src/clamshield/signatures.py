@@ -80,6 +80,19 @@ class Signatures:
                     regular_copy(source, destination)
                     os.chown(destination, identity.pw_uid, identity.pw_gid)
 
+    def collect_locked(self):
+        """After commit, while update and all reader exclusion locks are held."""
+        from .signature_storage import SignatureStorage
+        try:
+            result = SignatureStorage(self.settings).collect()
+        except (OSError, ValueError, KeyError, TypeError, EngineError):
+            self.providers.status('storage', state='error', error='Old signature cleanup did not finish; review maintenance history before deleting files')
+            raise
+        self.providers.status('storage', state='attention' if result['retained'] else 'ready',
+                              last_success=time.time(), removed_generations=result['removed_generations'],
+                              removed_bytes=result['removed_bytes'], retained=result['retained'],error=None)
+        return result
+
     def stage(self, config, *, reuse_current=False, native_directory=None):
         from .native_integration import NativeIntegration,enabled
         if native_directory is None and enabled(self.settings):
@@ -457,10 +470,7 @@ class Signatures:
                 if website_active:self.daemon_ready(manifest)
                 if mail_active:
                     self.mail_ready(manifest)
-                if previous:
-                    self.pointer('previous', previous)
                 journal.unlink(); sync_directory(journal.parent)
-                return manifest
             except Exception as failure:
                 try:
                     self.stop_owned(mail_active)
@@ -490,6 +500,10 @@ class Signatures:
                 if isinstance(failure, ClamShieldError):
                     raise failure
                 raise EngineError('Database activation failed; the previous database generation was restored') from None
+            # Cleanup is outside the activation abort handler: once the new
+            # generation is committed, no error may restore already-deleted data.
+            self.collect_locked()
+            return manifest
 
     def migrate_current(self):
         """Rebuild a retained legacy generation without downloads or in-place edits."""
@@ -497,7 +511,13 @@ class Signatures:
             if (self.settings.state/'signature-activation.json').exists():
                 raise Conflict('Recover interrupted database activation before catalog migration')
             manifest=self.manifest()
-            if manifest is None or manifest.get('catalog',{}).get('policy')==CATALOG_POLICY:return None
+            if manifest is None:return None
+            if manifest.get('catalog',{}).get('policy')==CATALOG_POLICY:
+                with self.activation_lock():
+                    self.verify_data((self.base/'current').resolve(),manifest)
+                    with SignatureCatalog((self.base/'current').resolve(),manifest):pass
+                    self.collect_locked()
+                return None
             original=(self.base/'current').resolve()
             stage,rebuilt=self.upgrade_archive(original,manifest)
             active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet','clamshield-clamd.service'],capture_output=True,timeout=30).returncode==0
@@ -527,27 +547,13 @@ class Signatures:
             if stage is None:
                 if native_mode and native_updates.fingerprint()==native_source:
                     native_updates.record(native_source,'active',generation=manifest['generation'])
+                with self.activation_lock():self.collect_locked()
                 return {'changed': False, 'catalog_reused': True, **manifest}
             result = self.activate(stage, manifest)
             if native_mode and native_updates.fingerprint()==native_source:
                 native_updates.record(native_source,'active',generation=manifest['generation'])
             self.providers.status('activation', state='active', last_success=time.time(), generation=stage.name, error=None)
             return {'changed': True, **result}
-
-    def rollback(self):
-        with self.locked():
-            previous = self.base / 'previous'
-            manifest = self.manifest(previous)
-            if manifest is None:
-                raise Conflict('No previous database generation is available')
-            stage = previous.resolve()
-            if manifest.get('catalog', {}).get('policy') != CATALOG_POLICY:
-                stage, manifest = self.upgrade_archive(stage, manifest)
-            self.verify_data(stage, manifest)
-            with SignatureCatalog(stage, manifest):
-                pass
-            self.validate_generation(stage, manifest)
-            return self.activate(stage, manifest)
 
     def recover(self):
         journal = self.settings.state / 'signature-activation.json'

@@ -200,7 +200,9 @@ class SignatureMemory:
             if previous:
                 if self.unit_live(previous):raise Conflict('The previous signature memory unit is still running')
                 self.cleanup(previous)
-            with Resources(self.settings).worker_lock(timeout=1),engine_lock(self.settings,exclusive=False,blocking=True),manager.locked():
+            # Updates own their update lock before waiting for worker/engine
+            # exclusion. Taking these in reverse order can deadlock cleanup.
+            with manager.locked(),Resources(self.settings).worker_lock(timeout=1),engine_lock(self.settings,exclusive=False,blocking=True):
                 manifest=manager.manifest();stage=(manager.base/'current').resolve();manager.verify_data(stage,manifest)
                 if manifest.get('engine_mode')!='native-shared' or len(manifest['files'])>256:raise EngineError('Unsupported active signature memory selection')
                 identity=self.engine();fingerprint=selection(manifest);cases,aliases=configurations(manifest['files'])

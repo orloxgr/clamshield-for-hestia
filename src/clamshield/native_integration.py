@@ -304,15 +304,17 @@ class NativeIntegration:
                 write_json(self.record,dict(saved,phase='updating'))
                 manager.pointer('current',stage);self.system('reload',UNIT)
                 identity=self.ready(manifest)
-                manager.pointer('previous',previous)
                 write_json(self.record,dict(saved,phase='active',generation=manifest['generation'],identity=identity))
                 self.journal.unlink();sync_directory(self.settings.state)
-                return manifest
             except Exception:
                 manager.pointer('current',previous);self.system('reload',UNIT)
                 self.ready(manager.manifest());write_json(self.record,saved)
                 self.journal.unlink();sync_directory(self.settings.state)
                 raise
+            # A committed generation is final. Cleanup failure must never enter
+            # the pre-commit abort path and restore data it may have removed.
+            manager.collect_locked()
+            return manifest
 
     def recover(self):
         with self.locked():

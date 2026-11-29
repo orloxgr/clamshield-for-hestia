@@ -1,4 +1,4 @@
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
 from copy import deepcopy
 import hashlib
 import json
@@ -111,6 +111,19 @@ class SignatureMemoryTests(unittest.TestCase):
         self.assertEqual(6,value['samples']);self.assertEqual(['preparing','measuring'],phases)
         self.assertFalse(self.memory.work.exists());self.assertEqual([],list(self.snapshots.iterdir()))
         self.assertFalse(self.memory.status()['report']['stale']);self.assertEqual(60*1024**2,self.memory.status()['report']['providers'][0]['delta_bytes'])
+
+    def test_measurement_obeys_update_then_worker_then_engine_lock_order(self):
+        events=[]
+        @contextmanager
+        def lock(name):
+            events.append('enter '+name)
+            try:yield
+            finally:events.append('leave '+name)
+        self.manager.locked.side_effect=lambda:lock('update')
+        with patch('clamshield.resources.Resources.worker_lock',side_effect=lambda **kw:lock('worker')),\
+             patch('clamshield.signature_catalog.engine_lock',side_effect=lambda *args,**kw:lock('engine')),\
+             patch('clamshield.signature_memory.subprocess.run',side_effect=self.runner):self.memory.measure()
+        self.assertEqual(['enter update','enter worker','enter engine','leave engine','leave worker','leave update'],events)
 
     def test_strict_maintenance_umask_still_allows_clamav_to_traverse_prepared_data(self):
         old=os.umask(0o077)

@@ -128,7 +128,8 @@ establish active scanning coverage or access to a public blocklist.
 - Official ClamAV data, SecuriteInfo free/paid subscription profiles,
   selected SaneSecurity feeds and administrator local signatures.
 - Provider health, staged validation, authenticated feed verification where
-  available, retained provenance and previous-data rollback.
+  available and retained provenance. Successful ClamAV updates keep one active
+  generation and remove obsolete owned generations; signature rollback is not offered.
 - YARA Forge Core, Extended and Full; managed web hosting sources and local
   or additional sources, with license/version/dependency receipts.
 - Configure website YARA scanning, file limits, update profile and additional

@@ -127,7 +127,7 @@ class SignatureProfiles(unittest.TestCase):
         providers.save({'securiteinfo':{'website_databases':['spam_marketing.ndb']}})
         self.assertFalse(readiness.selected_signatures(record))
 
-    def test_activation_rollback_and_recovery_preserve_both_daemon_directories(self):
+    def test_activation_keeps_only_current_and_unfinished_transaction_recovery_preserves_daemon_directories(self):
         for name in ('website_config','mail_config'):
             path=self.base/name;path.write_text('# Managed by clamshield\nDatabaseDirectory /var/lib/clamav\n');path.chmod(0o644)
             setattr(self.manager,name,path)
@@ -138,10 +138,9 @@ class SignatureProfiles(unittest.TestCase):
             self.manager.activate(self.stage,self.manifest)
             for profile, name in [('website','website_config'),('mail','mail_config')]:
                 self.assertIn(str(self.stage/profile)+'\n',getattr(self.manager,name).read_text())
-            old=self.stage;self.manager.pointer('previous',old)
-            self.manager.rollback()
-            for profile,name in [('website','website_config'),('mail','mail_config')]:
-                self.assertIn(str(old/profile)+'\n',getattr(self.manager,name).read_text())
+            old=self.stage
+            self.assertFalse((self.manager.base/'previous').is_symlink())
+            self.assertFalse(hasattr(self.manager,'rollback'))
             self.manager.mail_ready.side_effect=KeyboardInterrupt()
             with self.assertRaises(KeyboardInterrupt):self.manager.activate(self.stage,self.manifest)
             self.manager.mail_ready.side_effect=None

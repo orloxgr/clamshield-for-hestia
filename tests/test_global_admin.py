@@ -40,6 +40,12 @@ class GlobalAdministration(unittest.TestCase):
 
     def request(self,action,actor='admin',**values):return self.app.dispatch(dict(actor=actor,action=action,**values))
 
+    def test_removed_signature_rollback_cannot_enqueue_work_for_admin_or_tenant(self):
+        with patch.object(self.store,'enqueue_task',side_effect=AssertionError('Removed operation was queued')):
+            for actor in ('admin','alice'):
+                with self.subTest(actor=actor),self.assertRaisesRegex(AccessDenied,'Unsupported operation'):
+                    self.request('signatures-rollback',actor=actor)
+
     def server_mail(self,defaults=None,permissions=None):
         current=self.request('mail-server-get')
         value=dict(defaults=defaults or {},permissions=dict(PERMISSIONS) if permissions is None else permissions)

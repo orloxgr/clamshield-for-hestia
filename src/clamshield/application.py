@@ -382,7 +382,7 @@ class Application:
             latest=rows[0] if rows else None
             return dict(measurement=SignatureMemory(self.settings).status(),pending=any(row['status'] in ('queued','running') for row in rows),
                         latest={key:latest[key] for key in ('status','error','result')} if latest else None)
-        if action in ('providers-save', 'signature-local-save', 'signature-local-delete', 'signatures-update', 'signatures-activate', 'signatures-rollback'):
+        if action in ('providers-save', 'signature-local-save', 'signature-local-delete', 'signatures-update', 'signatures-activate'):
             if not context['admin']:
                 raise AccessDenied('Administrator access required')
             providers = Providers(self.settings)

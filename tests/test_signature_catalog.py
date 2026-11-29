@@ -260,6 +260,9 @@ class DualActivationTests(unittest.TestCase):
 
     def legacy(self):
         stage,manifest=self.stage('legacy');manifest.pop('catalog')
+        from clamshield.signature_profiles import identity
+        (stage/'signature-catalog.sqlite3').unlink()
+        manifest['content_sha256']=identity(manifest,1)
         (stage/'manifest.json').write_text(json.dumps(manifest));self.manager.pointer('current',stage)
         return stage,(stage/'manifest.json').read_bytes()
 
@@ -269,13 +272,13 @@ class DualActivationTests(unittest.TestCase):
             stage,manifest=self.stage('modern');self.manager.pointer('current',stage)
             self.assertIsNone(self.manager.migrate_current());rebuild.assert_not_called()
 
-    def test_current_legacy_catalog_migration_retains_original_and_uses_no_download(self):
+    def test_current_legacy_catalog_migration_removes_original_after_commit_and_uses_no_download(self):
         original,before=self.legacy()
         with patch('clamshield.signatures.subprocess.run',return_value=Mock(returncode=0)),patch.object(self.manager.fetch,'refresh') as fetch:
             result=self.manager.migrate_current()
         current=(self.manager.base/'current').resolve()
         self.assertEqual(original.name,result['previous']);self.assertEqual(current.name,result['generation'])
-        self.assertEqual(original,(self.manager.base/'previous').resolve());self.assertEqual(before,(original/'manifest.json').read_bytes())
+        self.assertFalse((self.manager.base/'previous').is_symlink());self.assertFalse(original.exists())
         with SignatureCatalog(current,self.manager.manifest()):pass
         fetch.assert_not_called();self.assertIsNone(self.manager.migrate_current())
 

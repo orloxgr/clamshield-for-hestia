@@ -80,8 +80,20 @@ Open **Plugins → ClamShield** as administrator. In **Settings → Signature pr
 the official data and desired SaneSecurity/SecuriteInfo feeds. Enter the
 provider credential in the password field; leaving it empty on a later save
 retains the saved credential. Subscription entitlement is decided by the provider.
-Updates validate candidates, authenticate feeds where supported and retain
-previous data for rollback. Review the maintenance result and provider health.
+Updates validate candidates and authenticate feeds where supported. After the
+new ClamAV generation is verified and existing readers finish, obsolete owned
+generations and their catalogs are removed. One active generation remains;
+ClamAV signature rollback is not offered. Historical findings retain their own
+provenance. An uncommitted activation failure preserves the functioning active
+data. Review the maintenance result and provider health.
+
+The installer and ordinary signature updates also clean up older complete owned
+generations. A deletion receipt outside the signatures directory permits an
+interrupted cleanup to finish without retaining a signature backup. Unknown
+files, changed identities, symlinks, special files or hardlinks prevent removal
+of the affected directory and produce a storage warning in Signature updates.
+Do not remove the signatures parent to clear old versions: it also holds the
+current generation needed by the scanner and its provenance catalog.
 
 **Updates → Signature providers → Update schedule** lists each provider's interval in minutes, minimum, last
 attempt, last success and next permitted check, with timestamps in UTC. The

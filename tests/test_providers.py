@@ -235,6 +235,7 @@ class ProviderConfiguration(unittest.TestCase):
 
     def test_concurrent_manual_updates_share_the_persisted_interval_gate(self):
         manager=Signatures(self.settings);manager.seed_official=Mock();manager.stage=Mock(return_value=(None,{'generation':'fixture'}))
+        manager.collect_locked=Mock()  # This interval-only fixture has no real active generation.
         manager.fetch.freshclam=Mock()
         with ThreadPoolExecutor(max_workers=4) as pool:list(pool.map(lambda _:manager.update(provider='official'),range(8)))
         self.assertEqual(1,manager.fetch.freshclam.call_count)

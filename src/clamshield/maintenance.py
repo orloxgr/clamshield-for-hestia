@@ -104,8 +104,6 @@ class Maintenance:
                     result=NativeUpdates(self.settings).ingest()
                 elif task['action'] == 'signatures-activate':
                     result = signatures.update('local', acquire=False)
-                elif task['action'] == 'signatures-rollback':
-                    result = signatures.rollback()
                 elif task['action'] == 'spamassassin-save':
                     from .spamassassin import SpamAssassinControls
                     result = SpamAssassinControls(self.settings).apply(task['payload']['policy'])
