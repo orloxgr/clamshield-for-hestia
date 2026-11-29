@@ -65,6 +65,32 @@ def notify_ready():
             channel.connect(address);channel.sendall(b'READY=1')
 
 
+def handle_request(settings,manager,connection,exim_uid):
+    from .signatures import Signatures
+    class NativeStatus:
+        maximum=80*1024**2
+        def version(self):return manager.client('native-mail',timeout=25,maximum=self.maximum,transition=True).version()
+    if policy_hook_configured(settings):
+        NativeGate(NativeStatus(),None,exim_uid=exim_uid,delegate=True).handle(connection)
+        return
+    try:
+        with engine_lock(settings):
+            native=manager.client('native-mail',timeout=25,maximum=80*1024**2,transition=True)
+            signatures=Signatures(settings);manifest=signatures.manifest()
+            if manifest is None or manifest.get('engine_mode')!='native-shared':
+                raise EngineError('Native baseline signature generation is not pinned')
+            current=manager.read()
+            if current is None or current.get('generation')!=manifest['generation']:
+                raise EngineError('Native antivirus generation state differs from its catalog')
+            with SignatureCatalog((signatures.base/'current').resolve(),manifest) as catalog:
+                verify_generation(native,manifest,manager.runtime)
+                NativeGate(native,catalog.resolve,exim_uid=exim_uid).handle(connection)
+    except BlockingIOError:
+        # Readiness can authenticate the listener/backend while activation
+        # holds reader exclusion. This path never accepts a scan as clean.
+        NativeGate(NativeStatus(),None,exim_uid=exim_uid,control_only=True).handle(connection)
+
+
 def serve(settings=None):
     from .signatures import Signatures
     settings=settings or Settings();manager=NativeIntegration(settings);value=manager.read()
@@ -92,24 +118,7 @@ def serve(settings=None):
     signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGINT,stop)
     def handle(connection):
         try:
-            if policy_hook_configured(settings):
-                class NativeStatus:
-                    maximum=80*1024**2
-                    def version(self):return manager.client('native-mail',timeout=25,maximum=self.maximum,transition=True).version()
-                NativeGate(NativeStatus(),None,exim_uid=exim.pw_uid,delegate=True).handle(connection)
-                return
-            with engine_lock(settings):
-                native=manager.client('native-mail',timeout=25,maximum=80*1024**2,transition=True)
-                signatures=Signatures(settings);manifest=signatures.manifest()
-                if manifest is None or manifest.get('engine_mode')!='native-shared':
-                    raise EngineError('Native baseline signature generation is not pinned')
-                current=manager.read()
-                if current is None or current.get('generation')!=manifest['generation']:
-                    raise EngineError('Native antivirus generation state differs from its catalog')
-                with SignatureCatalog((signatures.base/'current').resolve(),manifest) as catalog:
-                    verify_generation(native,manifest,manager.runtime)
-                    gate=NativeGate(native,catalog.resolve,exim_uid=exim.pw_uid)
-                    gate.handle(connection)
+            handle_request(settings,manager,connection,exim.pw_uid)
         except Exception:
             try:connection.sendall(UNAVAILABLE_ERROR)
             except OSError:pass

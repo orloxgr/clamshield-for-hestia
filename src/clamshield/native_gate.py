@@ -84,10 +84,11 @@ def baseline(names,resolver):
 
 
 class NativeGate:
-    def __init__(self,client,resolver,*,exim_uid,root='/var/spool/exim4/scan',timeout=25,delegate=False):
+    def __init__(self,client,resolver,*,exim_uid,root='/var/spool/exim4/scan',timeout=25,delegate=False,control_only=False):
         self.client,self.resolver=client,resolver
         self.exim_uid,self.root,self.timeout=exim_uid,Path(root),timeout
         self.delegate=delegate
+        self.control_only=control_only
 
     def handle(self,connection):
         deadline=time.monotonic()+self.timeout
@@ -116,6 +117,7 @@ class NativeGate:
                 if command==b'VERSIONCOMMANDS':reply+=b'| COMMANDS: SCAN PING VERSION VERSIONCOMMANDS'
             else:
                 if not command.startswith(b'SCAN '):raise EngineError('Unsupported native antivirus command')
+                if self.control_only:raise EngineError('Native antivirus generation is busy')
                 path=command[5:].decode('ascii')
                 with capture(path,self.root,self.exim_uid,self.client.maximum if self.client is not None else 80*1024**2) as source:
                     hits=[] if self.delegate else self.client.scan_snapshot(source,deadline=deadline)

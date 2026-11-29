@@ -52,10 +52,21 @@ class Signatures:
         self.settings.prepare()
         if self.base.is_symlink():
             raise ClamShieldError('Unexpected signatures directory')
-        self.base.mkdir(mode=0o755, exist_ok=True)
+        created=False
+        try:self.base.mkdir(mode=0o755);created=True
+        except FileExistsError:pass
         from .paths import directory
         from .signature_storage import trusted
-        with directory(self.base) as folder:trusted(os.fstat(folder),folder=True)
+        with directory(self.base) as folder:
+            trusted(os.fstat(folder),folder=True)
+            if created:
+                # A later normal install must still recognize a root rebuilt
+                # after complete external deletion. Never claim/overwrite a
+                # marker in an existing directory.
+                marker=os.open('.clamshield-owner',os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o644,dir_fd=folder)
+                with os.fdopen(marker,'wb') as stream:
+                    stream.write(b'clamshield\n');stream.flush();os.fsync(stream.fileno())
+                os.fsync(folder)
         lock=os.open(self.settings.state/'signature-update.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
         try:
             trusted(os.fstat(lock))

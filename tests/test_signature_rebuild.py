@@ -57,6 +57,15 @@ class SignatureRebuildTests(unittest.TestCase):
         self.assertEqual(1,len(list(self.manager.base.glob('generation-*'))))
         self.native.system.assert_called_once_with('reload',UNIT)
 
+    def test_recreated_root_is_owned_for_the_next_normal_install(self):
+        shutil.rmtree(self.manager.base);self.assert_ready(self.rebuild())
+        self.assertEqual('clamshield\n',(self.manager.base/'.clamshield-owner').read_text())
+        import importlib.util
+        source=Path(__file__).resolve().parents[1]/'tools/install.py'
+        spec=importlib.util.spec_from_file_location('rebuild_installer',source)
+        installer=importlib.util.module_from_spec(spec);spec.loader.exec_module(installer)
+        installer.owned_directory(self.manager.base)
+
     def test_lost_target_with_dangling_current_link_is_rebuildable(self):
         shutil.rmtree(self.active)
         self.assertIsNone(self.manager.manifest())
