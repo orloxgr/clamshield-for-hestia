@@ -313,18 +313,13 @@ class NativeIntegration:
             try:
                 write_json(self.record,dict(saved,phase='updating'))
                 manager.pointer('current',stage)
-                if self.active(UNIT):self.system('reload',UNIT)
-                else:self.system('start','clamav-daemon.socket',UNIT)
-                identity=self.ready(manifest)
-                self.verify_arguments(identity)
-                write_json(self.record,dict(saved,phase='active',generation=manifest['generation'],identity=identity,
-                                            data_ready=True,data_error=None))
+                self.load_generation(saved,manifest)
                 manager.staging.commit(stage)
                 self.journal.unlink();sync_directory(self.settings.state)
             except Exception:
                 if previous:
-                    manager.pointer('current',previous);self.system('reload',UNIT)
-                    self.ready(manager.manifest());write_json(self.record,saved)
+                    manager.pointer('current',previous)
+                    self.load_generation(saved,manager.manifest())
                 else:
                     # With lost data there is nothing to restore. Keep the
                     # validated candidate for one explicit activation attempt,
@@ -336,6 +331,22 @@ class NativeIntegration:
             # the pre-commit abort path and restore data it may have removed.
             manager.collect_locked()
             return manifest
+
+    def load_generation(self,before,manifest):
+        if self.active(UNIT):self.system('reload',UNIT)
+        else:self.system('start','clamav-daemon.socket',UNIT)
+        identity=self.ready(manifest)
+        self.verify_arguments(identity)
+        value=dict(before,phase='active',generation=manifest['generation'],identity=identity,
+                   data_ready=True,data_error=None)
+        # The gateway is PartOf the native daemon. A deliberate/failed stop
+        # stops both; starting the daemon alone does not start its dependents.
+        # Publish the verified process identity before a new gateway probes it.
+        write_json(self.record,value)
+        if not self.active(GATE):
+            self.system('start',GATE)
+            self.frontend_ready(value)
+        return value
 
     def data_failure(self,before,generation):
         write_json(self.record,dict(before,phase='active',generation=generation,data_ready=False,
@@ -359,8 +370,8 @@ class NativeIntegration:
                         else:
                             if manager.missing_data(old_manifest):previous=None
                     if previous:
-                        manager.pointer('current',Path(previous));self.system('reload',UNIT)
-                        self.ready(manager.manifest());write_json(self.record,value['before'])
+                        manager.pointer('current',Path(previous))
+                        self.load_generation(value['before'],manager.manifest())
                         self.journal.unlink();sync_directory(self.settings.state)
                     else:
                         try:
@@ -373,12 +384,7 @@ class NativeIntegration:
                             from .signature_catalog import SignatureCatalog
                             with SignatureCatalog(candidate,manifest):pass
                             manager.pointer('current',candidate)
-                            if self.active(UNIT):self.system('reload',UNIT)
-                            else:self.system('start','clamav-daemon.socket',UNIT)
-                            identity=self.ready(manifest)
-                            self.verify_arguments(identity)
-                            write_json(self.record,dict(value['before'],phase='active',generation=manifest['generation'],
-                                                       identity=identity,data_ready=True,data_error=None))
+                            self.load_generation(value['before'],manifest)
                             manager.staging.commit(candidate)
                         except (OSError,ValueError,KeyError,TypeError,EngineError,subprocess.SubprocessError):
                             self.data_failure(value['before'],None)

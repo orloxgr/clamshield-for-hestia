@@ -100,6 +100,10 @@ permits. **Validate and activate cached data** performs the rebuild without
 downloads when all required data is already available. No reinstall or old
 generation is required. The native ClamAV is started if it is stopped, and
 activation is confirmed with the new generation's canary before success.
+If stopping the daemon also stopped its dependent policy gateway, recovery
+starts that gateway and verifies its socket before confirming activation.
+Restoring an interrupted activation also records the restarted native process
+identity, so later scans do not retain an obsolete PID/birth binding.
 
 The panel labels missing data and unconfirmed activation. A missing shared
 generation cannot fall back to an official-only clean result. Checks remain

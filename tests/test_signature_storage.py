@@ -161,6 +161,7 @@ class SignatureStorageTests(unittest.TestCase):
         native = NativeIntegration(self.settings, runtime=self.root/'runtime')
         native.system = Mock(); native.ready = Mock(return_value={'fixture':True});native.active=Mock(return_value=True)
         native.verify_arguments=Mock()
+        native.frontend_ready=Mock()
         write_json(native.record,dict(owner='clamshield',schema=1,phase='active',generation=self.active.name))
         return native, folder, manifest
 

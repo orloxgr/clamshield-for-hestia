@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from clamshield.atomic import write_json
 from clamshield.errors import EngineError,ClamShieldError
-from clamshield.native_integration import UNIT
+from clamshield.native_integration import UNIT,GATE
 from clamshield.signature_catalog import SignatureCatalog
 from clamshield.signature_storage import SignatureStorage
 from clamshield.mail_generation import GenerationMailScanner
@@ -65,7 +65,40 @@ class SignatureRebuildTests(unittest.TestCase):
     def test_stopped_native_daemon_is_started_with_new_data_instead_of_reloaded(self):
         shutil.rmtree(self.manager.base);self.native.active.return_value=False
         self.assert_ready(self.rebuild())
-        self.native.system.assert_called_once_with('start','clamav-daemon.socket',UNIT)
+        self.assertEqual([('start','clamav-daemon.socket',UNIT),('start',GATE)],
+                         [call.args for call in self.native.system.call_args_list])
+        self.native.frontend_ready.assert_called_once()
+
+    def test_inactive_gateway_is_started_only_after_the_new_backend_identity_is_published(self):
+        self.native.active.side_effect=lambda unit:unit==UNIT
+        self.native.ready.return_value={'new_process':True}
+        def frontend(value):
+            current=json.loads(self.native.record.read_text())
+            self.assertEqual('active',current['phase']);self.assertEqual({'new_process':True},current['identity'])
+            self.assertTrue(current['data_ready']);self.assertEqual(current,value)
+        self.native.frontend_ready.side_effect=frontend
+        self.assert_ready(self.rebuild())
+        self.assertEqual([('reload',UNIT),('start',GATE)],[call.args for call in self.native.system.call_args_list])
+
+    def test_failed_gateway_after_data_loss_is_unavailable_without_a_retry_journal(self):
+        shutil.rmtree(self.manager.base);self.native.active.return_value=False
+        self.native.frontend_ready.side_effect=EngineError('fixture frontend unavailable')
+        with self.assertRaisesRegex(EngineError,'frontend unavailable'):self.rebuild()
+        value=json.loads(self.native.record.read_text())
+        self.assertFalse(value['data_ready']);self.assertFalse(self.native.journal.exists())
+        self.assertFalse(self.native.recover());self.assertTrue((self.manager.base/'current').exists())
+
+    def test_interrupted_recovery_starts_stopped_daemon_and_gateway_and_refreshes_identity(self):
+        self.native.ready.side_effect=Interrupted()
+        with self.assertRaises(Interrupted):self.rebuild()
+        self.native.ready.side_effect=None;self.native.ready.return_value={'restarted':True}
+        self.native.active.return_value=False;self.native.system.reset_mock()
+        self.assertTrue(self.native.recover())
+        value=json.loads(self.native.record.read_text())
+        self.assertEqual(self.active.name,value['generation']);self.assertEqual({'restarted':True},value['identity'])
+        self.assertTrue(value['data_ready']);self.native.frontend_ready.assert_called_once()
+        self.assertEqual([('start','clamav-daemon.socket',UNIT),('start',GATE)],
+                         [call.args for call in self.native.system.call_args_list])
 
     def test_missing_catalog_and_partial_data_do_not_prevent_rebuild_or_retain_old_copy(self):
         first=self.rebuild();old=(self.manager.base/'current').resolve()
