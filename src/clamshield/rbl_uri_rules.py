@@ -67,7 +67,7 @@ class UriRules:
                 enabled=not catalog['skip_uribl_checks'] and not _denied(uri['zone'],catalog['dns_query_blocked']))
         return cls(dict(schema=1,aggregation='maximum-per-message',rules=rules))
 
-    def evaluate(self,*,revision,hosts,hosts_complete,score_set,enabled,resolver,key,deadline):
+    def evaluate(self,*,revision,hosts,hosts_complete,score_set,enabled,resolver,key,deadline,required=None):
         if type(deadline) not in (int,float) or not math.isfinite(deadline):raise ClamShieldError('Invalid URL-IP deadline')
         resolver=resolver if isinstance(resolver,MessageResolver) else MessageResolver(resolver)
         def lookup(kind,subject):
@@ -81,17 +81,20 @@ class UriRules:
                 else:answer=resolver.lookup(subject,deadline=deadline)
             except (DnsError,OSError,TimeoutError,AttributeError):answer=Answer('failed',reason='resolver-unavailable')
             return observation(kind,subject,answer,resolver.sent_queries>before)
-        return self._run(revision,hosts,hosts_complete,score_set,enabled,lookup)
+        return self._run(revision,hosts,hosts_complete,score_set,enabled,lookup,required=required)
 
-    def _run(self,revision,hosts,hosts_complete,score_set,enabled,lookup):
+    def _run(self,revision,hosts,hosts_complete,score_set,enabled,lookup,*,required=None):
         import re
         if (not isinstance(revision,str) or not re.fullmatch(r'[a-f0-9]{64}',revision) or type(hosts_complete) is not bool or
                 type(enabled) is not bool or type(score_set) is not int or not 0<=score_set<=3):
             raise ClamShieldError('Invalid URL-IP decision context')
         if hosts is not None:hosts=validate_hosts(hosts)
         elif hosts_complete:raise ClamShieldError('Absent URI discovery cannot be complete')
+        if required is not None and (not isinstance(required,list) or len(required)>64 or
+                any(not isinstance(name,str) or name not in self.plan['rules'] for name in required) or required!=sorted(set(required))):
+            raise ClamShieldError('Invalid required URI meta inputs')
         plan=self.plan;active={name:row for name,row in plan['rules'].items() if enabled and row['enabled'] and
-            not row['administrative'] and (row['scores'][score_set]!=0 or name.startswith('__'))}
+            not row['administrative'] and (row['scores'][score_set]!=0 or name.startswith('__') or name in (required or []))}
         modes={mode for row in active.values() for mode in row['modes']}
         observations={};addresses={'a':set(),'ns':set()};coverage={mode:hosts_complete and hosts is not None for mode in modes}
         def fetch(kind,subject):
@@ -143,9 +146,11 @@ class UriRules:
             score=row['scores'][score_set] if truth is True and not name.startswith('__') else 0
             results.append(dict(name=name,truth=truth,reason=reason,score=score))
         complete=not active or all(coverage.values()) and all(codes is not None for codes in listings.values())
-        return dict(schema=1,source='shared-uri-ip',revision=revision,plan_sha256=self.digest,plan=plan,
+        result=dict(schema=1,source='shared-uri-ip',revision=revision,plan_sha256=self.digest,plan=plan,
             hosts=deepcopy(hosts),hosts_complete=hosts_complete,score_set=score_set,enabled=enabled,
             observations=list(observations.values()),rules=results,complete=bool(complete),score=max([0]+[row['score'] for row in results]))
+        if required is not None:result['required']=list(required)
+        return result
 
 
 def observation(kind,subject,answer,queried):
@@ -185,7 +190,7 @@ def validate_result(value):
         except StopIteration:raise ClamShieldError('Missing frozen URL-IP DNS evidence') from None
         validate_observation(row,kind,subject);return row
     try:
-        expected=plan._run(value['revision'],value['hosts'],value['hosts_complete'],value['score_set'],value['enabled'],lookup)
+        expected=plan._run(value['revision'],value['hosts'],value['hosts_complete'],value['score_set'],value['enabled'],lookup,required=value.get('required'))
         if next(recorded,None) is not None or len(encoded(value))>262144 or encoded(value)!=encoded(expected):
             raise ClamShieldError('Frozen URL-IP result contradicts its inputs')
     except (KeyError,ValueError,TypeError,RecursionError):raise ClamShieldError('Invalid frozen URL-IP result data') from None

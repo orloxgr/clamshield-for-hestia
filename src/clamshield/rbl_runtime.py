@@ -47,6 +47,11 @@ def uri_plans(value):
     return {scope:UriRules(plan) for scope,plan in value.items()}
 
 
+def bind_uri(plans,uris):
+    if plans is not None:
+        for scope,plan in plans.items():plan.bind_uri(uris[scope] if uris is not None else None)
+
+
 def prove_score(scope,evidence,score):
     expected=evidence['engine_score']
     if scope=='native':expected=int((expected+.001)*10)/10
@@ -90,9 +95,9 @@ class Applied:
         prove_score(scope,evidence,score)
         return plan
 
-    def correction(self,scope,report,subjects,score):
+    def correction(self,scope,report,subjects,score,*,uri=None):
         plan=self.prove_inputs(scope,subjects,score)
-        return plan.correct(report,subjects['meta']) if plan is not None else None
+        return plan.correct(report,subjects['meta'],uri=uri) if plan is not None else None
 
     def uri(self,scope,subjects,score,*,resolver,deadline):
         plan=self.native_uri if scope=='native' else self.owned_uri if scope=='owned' else None
@@ -100,9 +105,10 @@ class Applied:
         self.prove_inputs(scope,subjects,score)
         if 'meta' not in subjects:raise EngineError('URL-IP weights require verified engine evidence')
         policy=json.loads(self.snapshot._policy);keys=json.loads(self.snapshot._keys)
+        replay=self.native_replay if scope=='native' else self.owned_replay
         return plan.evaluate(revision=self.snapshot.revision,hosts=subjects.get('hosts'),hosts_complete=subjects.get('hosts_complete',False),
             score_set=subjects['meta']['score_set'],enabled=policy['lists']['spamhaus-zen']['enabled'],resolver=resolver,
-            key=keys.get('spamhaus'),deadline=deadline)
+            key=keys.get('spamhaus'),deadline=deadline,required=replay.uri_inputs or None)
 
 
 def zones_checked(zones):
@@ -137,6 +143,7 @@ def receipt(value):
         uri=uri_plans(value['uri'])
         if uri is None or 'replay' not in value or value['proof']['uri']!={scope:plan.digest for scope,plan in uri.items()}:
             raise EngineError('Frozen URL-IP plans do not match verified engine proof')
+    bind_uri(replays(value.get('replay')),uri_plans(value.get('uri')))
     # The complete proof is compared to newly observed trusted runtime data.
     # Reject unexpected types/oversize data before traversing it or comparing.
     try:encoded=json.dumps(value['proof'],sort_keys=True,allow_nan=False)
@@ -148,6 +155,7 @@ def receipt(value):
 def require_capacity(record,zones,*,replay=None,native_policy=None,uri=None):
     """Reserve the full permitted runtime proof before any transition mutation."""
     record=validate_record(record);plans=replays(replay);uris=uri_plans(uri)
+    bind_uri(plans,uris)
     if uris is not None and plans is None:raise EngineError('URL-IP plans require frozen engine evidence plans')
     value=dict(owner='clamshield',schema=1,state='active',record=record,revision=public(record)['revision'],
         zones=zones_checked(zones),proof={},applied_at=1)
@@ -342,7 +350,7 @@ class RblRuntime:
     @staticmethod
     def validate_frozen(catalog,replay,uri):
         from .rbl_transition import RblTransition
-        if Replay(catalog).plan!=replay.plan:
+        if Replay(catalog,uri=uri).plan!=replay.plan:
             raise Conflict('Dependent RBL rules changed; review the new source before applying')
         if catalog['skip_uribl_checks'] and any(row['enabled'] for row in uri.plan['rules'].values()):
             raise Conflict('Administrator URI opt-out changed; review the new source')

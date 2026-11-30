@@ -565,6 +565,21 @@ or a stopped/interrupted service transition stop the handover for review; rerunn
 the installer does not replay an uncertain RBL restart. Subsequent local runtime
 verification remains separate from provider access tests and explicit draft Apply.
 
+Supported dependent SpamAssassin rules can use the frozen URL host/nameserver IP
+results alongside content or sender-list inputs. A zero-score URL rule is still
+checked when another rule needs its result. Missing discovery, disabled checks,
+provider failures and administrative replies remain unknown inputs; they do not
+turn a negated URL rule into a positive spam finding. Known positive results may
+be retained during partial discovery while coverage stays incomplete.
+
+Rules that only wrap the same URL-IP signals share their greatest applicable
+contribution once per message, including the direct URL rule scores. Mixed
+content rules retain their configured weight when their inputs establish a match.
+Sender IP and URL IP remain separate subjects. Decisions preserve the original
+engine charges, frozen URI evidence and the resulting adjustment; validation of
+an older decision does not consult current settings or issue DNS queries. Unknown
+predicates and unsupported expressions still require migration review.
+
 DNS query observations come from verified message scans. Provider-blocked replies
 and resolver error replies appear separately; neither adds administrative spam
 points. Resolver errors are observed passively from SpamAssassin 4.x's existing

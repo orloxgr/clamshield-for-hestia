@@ -122,8 +122,7 @@ class MessageRbl:
                 report=views.get('owned',views.get('native'))
             reason='meta-unverified'
             if owned_subjects is not None:
-                correction=applied.correction('owned',report,owned_subjects,scan['spam_score'])
-                if correction is not None:scan['rbl_meta']=correction
+                uri=None
                 try:
                     uri=applied.uri('owned',owned_subjects,scan['spam_score'],resolver=resolver,deadline=limit)
                     if uri is not None:
@@ -131,6 +130,8 @@ class MessageRbl:
                         if not uri['complete']:scan['complete']=False
                 except FAILURES:
                     scan['rbl_uri_error']='unverified-uri-policy';scan['complete']=False
+                correction=applied.correction('owned',report,owned_subjects,scan['spam_score'],uri=uri)
+                if correction is not None:scan['rbl_meta']=correction
             scan['rbl_report']=report;scan['rbl_subject_source']=source
             if applied.native_policy is not None:
                 states=getattr(self.request,'native_rbl_eligibility',()) or ('unknown',)*len(self.request.recipients)
@@ -141,17 +142,18 @@ class MessageRbl:
             if native is not None:
                 native_report=views['native']
                 native['content_score']=native['score'];native['score']+=native_report['score']
-                correction=applied.correction('native',native_report,native_subjects,native['content_score'])
-                if correction is not None:
-                    native['rbl_meta']=correction
-                    native['score']=int((correction['corrected_score']+.001)*10)/10+native_report['score']
-                    native['complete']=native['complete'] and correction['complete']
+                uri=None
                 try:
                     uri=applied.uri('native',native_subjects,native['content_score'],resolver=resolver,deadline=limit)
                     if uri is not None:
                         native['rbl_uri']=uri;native['score']+=uri['score'];native['complete']=native['complete'] and uri['complete']
                 except FAILURES:
                     native['rbl_uri_error']='unverified-uri-policy';native['complete']=False
+                correction=applied.correction('native',native_report,native_subjects,native['content_score'],uri=uri)
+                if correction is not None:
+                    native['rbl_meta']=correction
+                    native['score']=int((correction['corrected_score']+.001)*10)/10+native_report['score']+(uri['score'] if uri else 0)
+                    native['complete']=native['complete'] and correction['complete']
                 native['rbl']=deepcopy(native_report);native['rbl_subject_source']='native-spamd'
                 native['complete']=native['complete'] and native_report['complete']
                 native.pop('_rbl_payload',None)

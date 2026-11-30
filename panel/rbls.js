@@ -178,6 +178,7 @@
    paragraph(details,'URL host/nameserver IP rules contribute their greatest applicable weight once per message, separately from DBL. Four installed score sets are preserved below.');
    for(const [name,row] of Object.entries(review.uri[scope].rules))paragraph(details,name+': '+(row.enabled?(review.policy.lists['spamhaus-zen'].enabled?'Enabled':'Preserved enabled rule; inactive because Spamhaus ZEN is disabled'):'Disabled')+' · '+row.modes.join(' + ')+' · scores '+row.scores.join(', ')+(row.administrative?' · access diagnostics only; zero points':''));
    const metas=node('details');metas.append(node('summary','Dependent content and list rules',{className:'button'}));
+   if(Object.values(review.replay[scope].rules).some(row=>row.kind==='uri-signal'))paragraph(metas,'URL-IP wrapper rules share the greatest URL-IP contribution once per message. Mixed content rules keep their configured weight when their inputs are verified.');
    for(const [name,row] of Object.entries(review.replay[scope].rules))paragraph(metas,name+': '+row.expression+' · scores '+row.scores.join(', '));details.append(metas);
   }
   paragraph(details,'Native SMTP positive-list conditions remain limited to recipients using native handling. Managed recipients follow their selected email policy. Provider failures add no points.');
@@ -194,7 +195,7 @@
    const item=inventory[name];target.append(node('h4',name==='native'?'Native SpamAssassin':'ClamShield SpamAssassin'));
    paragraph(target,item.dependent_rules.length+' dependent rules; '+item.unmanaged_dns_rules.length+' independent DNS rules.');
    for(const [rule,entry] of Object.entries(item.meta_rules||{})){
-    paragraph(target,rule+': '+(entry.kind==='category-signal'?(rule.startsWith('__')?'Provider input; no separate score.':'Included once in its list category scores.'):entry.kind==='mixed'?'Content and list rule — requires verified inputs.':'Expression needs compatibility review.'));
+    paragraph(target,rule+': '+(entry.kind==='category-signal'?(rule.startsWith('__')?'Provider input; no separate score.':'Included once in its list category scores.'):entry.kind==='uri-signal'?'Included in the greatest URL-IP contribution once per message.':entry.kind==='mixed'?'Content and list rule — requires verified inputs.':'Expression needs compatibility review.'));
     if(entry.expression)target.append(node('pre',entry.expression,{className:'cs-rbl-expression'}));
    }
    for(const [id,entry] of Object.entries(item.lists)){

@@ -202,24 +202,6 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
             if not report['complete']:
                 complete=False
                 base.setdefault('scan_errors',[]).append('RblUnavailable')
-    if 'rbl_meta' in scan:
-        from .rbl_meta_replay import validate_correction
-        try:
-            correction=validate_correction(scan['rbl_meta'],base.get('rbl'))
-            original=base.get('spamassassin',{});subjects=original.get('rbl_subjects',{})
-            if (not original or subjects.get('meta')!=correction['evidence'] or
-                    subjects.get('revision')!=base['rbl']['revision'] or correction['engine_score']!=content_score):
-                raise ClamShieldError('RBL correction is not bound to the original message report')
-            spam_score+=correction['adjustment']
-            original['rbl_meta']=correction;original['effective_score']=correction['corrected_score']
-            if not correction['complete']:
-                complete=False;base.setdefault('scan_errors',[]).append('RblMetaUnavailable')
-        except ClamShieldError:
-            # Do not retain possibly false absence-rule points, or discard AV
-            # findings, when an internal replay correction cannot be verified.
-            spam_score-=content_score;complete=False
-            base.setdefault('scan_errors',[]).append('InvalidRblMeta')
-            if 'spamassassin' in base:base['spamassassin']['effective_score']=None
     if 'rbl_uri' in scan:
         from .rbl_uri_rules import validate_result as validate_uri
         try:
@@ -234,6 +216,24 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
             complete=False;base.setdefault('scan_errors',[]).append('InvalidUriRbl')
     if scan.get('rbl_uri_error'):
         complete=False;base.setdefault('scan_errors',[]).append('UriRblUnavailable')
+    if 'rbl_meta' in scan:
+        from .rbl_meta_replay import validate_correction
+        try:
+            correction=validate_correction(scan['rbl_meta'],base.get('rbl'),uri=base.get('rbl_uri'))
+            original=base.get('spamassassin',{});subjects=original.get('rbl_subjects',{})
+            if (not original or subjects.get('meta')!=correction['evidence'] or
+                    subjects.get('revision')!=base['rbl']['revision'] or correction['engine_score']!=content_score):
+                raise ClamShieldError('RBL correction is not bound to the original message report')
+            spam_score+=correction['adjustment']
+            original['rbl_meta']=correction;original['effective_score']=correction['corrected_score']
+            if not correction['complete']:
+                complete=False;base.setdefault('scan_errors',[]).append('RblMetaUnavailable')
+        except ClamShieldError:
+            # Do not retain possibly false absence-rule points, or discard AV
+            # findings, when an internal replay correction cannot be verified.
+            spam_score-=content_score;complete=False
+            base.setdefault('scan_errors',[]).append('InvalidRblMeta')
+            if 'spamassassin' in base:base['spamassassin']['effective_score']=None
     hits, suppressed, detail_bytes = [], [], 0
     for hit in scan['detections']:
         if (not isinstance(hit, dict) or hit.get('category') not in ('malware', 'phishing', 'spam') or

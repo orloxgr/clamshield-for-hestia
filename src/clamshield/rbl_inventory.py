@@ -276,9 +276,23 @@ def summarize(catalog):
             weights[category]=[choose(row['scores'][index] for row,_whole in combined) for index in range(4)]
         lists[identifier]=dict(rules=entries,category_scores=weights,missing=sorted(missing),
             ambiguous=sorted(ambiguous),review_required=bool(missing or ambiguous or any(not row['mapped'] for row in entries)))
+    # URI-only wrappers belong to the separate URL-IP maximum, never to the
+    # connecting IP's installed ZEN category weights. Unsupported predicates
+    # remain previewable for migration review rather than breaking inventory.
+    uri_pure=set()
+    try:
+        from .rbl_uri_rules import UriRules
+        uri_names=set(UriRules.from_catalog(catalog).plan['rules'])
+    except ClamShieldError:uri_names=set()
+    remaining=set(expressions)
+    while remaining:
+        ready={name for name in remaining if expressions[name].names and
+            expressions[name].names<=uri_names|uri_pure and expressions[name].truth(dict.fromkeys(expressions[name].names,0)) is False}
+        if not ready:break
+        uri_pure.update(ready);remaining.difference_update(ready)
     metas={name:dict(expression=expressions[name].text if name in expressions else None,
             dependencies=by_name[name]['dependencies'],scores=by_name[name]['scores'],
-            kind='category-signal' if name in pure else 'mixed' if name in expressions else 'unsupported',
+            kind='category-signal' if name in pure else 'uri-signal' if name in uri_pure else 'mixed' if name in expressions else 'unsupported',
             provider=pure.get(name)) for name in sorted(dependent)}
     return dict(schema=1,source='parsed-configuration',version=catalog['version'],lists=lists,meta_rules=metas,
                 dependent_rules=sorted(dependent),unmanaged_dns_rules=sorted(unmapped),

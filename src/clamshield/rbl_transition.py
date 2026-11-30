@@ -314,9 +314,9 @@ class RblTransition:
         raw_owned=inspect('owned',path=SpamAssassinControls(self.settings).active)
         preview,zones,digest=self.runtime.native_lists()
         if preview['review_required']:raise Conflict('Native DNSBL expressions require review before delegation')
-        replay={scope:Replay(raw) for scope,raw in (('native',raw_native),('owned',raw_owned))}
         uri={scope:self.uri_baseline(raw,previous_uri[scope] if previous_uri else None)
              for scope,raw in (('native',raw_native),('owned',raw_owned))}
+        replay={scope:Replay(raw,uri=uri[scope]) for scope,raw in (('native',raw_native),('owned',raw_owned))}
         native_policy=NativePolicy.from_inventory(preview).plan
         require_capacity(record,list(zones),replay={scope:plan.plan for scope,plan in replay.items()},
             native_policy=native_policy,uri={scope:plan.plan for scope,plan in uri.items()})

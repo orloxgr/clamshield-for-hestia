@@ -107,6 +107,7 @@
     }
     return text;
   }
+  function scoreLabel(value) {return Number.isFinite(value)?String(Number(value.toPrecision(12))):String(value);}
   function spamAssassinLabel(detail) {
     const native=detail.native_spamassassin;
     const dns=detail.native_dnsbl;
@@ -119,11 +120,11 @@
     const policy=detail.policy_thresholds;
     const policyLabel=policy?'Applied policy thresholds: spam '+policy.spam_threshold+' · high spam '+policy.spam_high_threshold+
       '\nScore per spam signature: '+policy.signature_spam_score+'\n':'';
-    const earlier=(native?(native.rbl?'Native SpamAssassin effective score: ':'Native SpamAssassin before ClamShield: ')+native.score+
+    const earlier=(native?(native.rbl?'Native SpamAssassin effective score: ':'Native SpamAssassin before ClamShield: ')+scoreLabel(native.score)+
       (native.threshold?.required_score!=null?' / '+native.threshold.required_score:'')+'\n':'')+dnsLabel+mimeLabel+policyLabel;
     const sa=detail.spamassassin;if(!sa)return earlier;
-    return earlier+'SpamAssassin original score: '+sa.score+' / '+sa.required_score+'\n'+
-      (sa.effective_score!==undefined?'SpamAssassin after dependent-rule correction: '+(sa.effective_score??'unavailable')+'\n':'')+'Rules: '+
+    return earlier+'SpamAssassin original score: '+scoreLabel(sa.score)+' / '+sa.required_score+'\n'+
+      (sa.effective_score!==undefined?'SpamAssassin after dependent-rule correction: '+(sa.effective_score==null?'unavailable':scoreLabel(sa.effective_score))+'\n':'')+'Rules: '+
       (sa.rules?sa.rules.map(rule=>rule.name+': '+(rule.score>0?'+':'')+rule.score+' · '+
         (rule.description?.trim()?rule.description:'Description not recorded for this decision')).join('\n'):(sa.symbols||[]).join(', '))+
       '\nEngine / rules: '+(sa.engine_version||'unrecorded')+' / '+(sa.rules_version||'unrecorded')+
@@ -134,7 +135,7 @@
   function rblLabel(detail) {
     const source=detail.rbl?detail:detail.native_spamassassin,report=source?.rbl;
     if(!report)return '';
-    const signed=value=>(value>0?'+':'')+value;
+    const signed=value=>(value>0?'+':'')+scoreLabel(value);
     const groups={'ip-blocklist':'Connecting IP blocklists','domain-blocklist':'URL/domain DBL','ip-reputation':'Connecting IP reputation'};
     const states={listed:'Listed','not-listed':'Not listed','skipped-after-match':'Not queried: earlier list matched',
       blocked:'Provider access error; zero points',failed:'Check failed; zero points',unavailable:'Check unavailable; zero points',
@@ -158,12 +159,13 @@
     const correction=source.spamassassin?.rbl_meta||source.rbl_meta;
     if(correction){
       text+='Dependent-rule adjustment: '+signed(correction.adjustment)+' · '+(correction.complete?'verified inputs':'incomplete inputs')+'\n';
+      if(correction.uri)text+='  URL-IP rules and their wrappers: '+signed(correction.uri.score)+' total · maximum once per message\n';
       for(const rule of correction.rules)text+='  '+rule.name+': '+(rule.truth===null?'unknown':rule.truth?'matched':'not matched')+
         ' · original '+signed(rule.before)+' → effective '+signed(rule.after)+'\n';
     }
     const uri=source.rbl_uri;
     if(uri){
-      text+='URL host/nameserver IP contribution: '+signed(uri.score)+' · maximum once per message · '+(uri.complete?'coverage complete':'coverage incomplete')+'\n';
+      text+='Direct URL host/nameserver IP contribution: '+signed(uri.score)+' · maximum once per message · '+(uri.complete?'coverage complete':'coverage incomplete')+'\n';
       for(const row of uri.rules)text+='  '+row.name+': '+(row.truth===null?'unknown':row.truth?'matched':'not matched')+
         ' · candidate '+signed(row.score)+(row.reason?' · '+row.reason:'')+'\n';
       for(const row of uri.observations)if(row.state==='failed')text+='  '+row.kind+' / '+row.subject+': '+row.reason+' · zero points for this failure\n';
