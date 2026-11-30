@@ -70,8 +70,13 @@ class Snapshot:
             raise ClamShieldError('RBL discovery requires its verified producer identity')
         discovery = validate_subjects(discovery, revision=self.revision,
             producer_sha256=producer_sha256, require_delegation=True)
-        return self.check(request, domains=discovery['domains'],
-            domains_complete=discovery['complete'], resolver=resolver, deadline=deadline)
+        # DBL supports full hostnames, including abused-legitimate subdomains.
+        # The prior schema's trimmed domains remain readable for old evidence.
+        hosts=discovery.get('hosts')
+        domains=[row['host'] for row in hosts if row['domain'] is not None] if hosts is not None else discovery['domains']
+        complete=discovery['hosts_complete'] if hosts is not None else discovery['complete']
+        return self.check(request, domains=domains,
+            domains_complete=complete, resolver=resolver, deadline=deadline)
 
     def check(self, request, *, domains, domains_complete, resolver, deadline):
         """Use actual connecting peer only; never parse Received/header identities.

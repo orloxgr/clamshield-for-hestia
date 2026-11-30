@@ -33,6 +33,20 @@ class FixtureRuntime(RblRuntime):
 
 @unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
 class RuntimeTests(unittest.TestCase):
+    def test_applied_uri_plans_are_frozen_and_cannot_be_changed_with_an_old_proof(self):
+        from test_rbl_uri_rules import plan
+        empty=Replay(catalog());current=plan()
+        self.runtime.activate(expected_revision=self.saved['revision'],zones=[],replay={scope:empty.plan for scope in ('native','owned')},
+            uri={scope:current.plan for scope in ('native','owned')})
+        applied=self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertEqual(current.digest,applied.owned_uri.digest);self.assertEqual(current.digest,applied.native_uri.digest)
+        captures=self.runtime.captures
+        with self.store.locked() as directory:
+            value=self.store._read_json(directory,'rbl-applied.json');value['uri']['owned']['rules']['URL_SBL']['scores'][1]=7
+            self.store._write_json(directory,'rbl-applied.json',value)
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertEqual(captures,self.runtime.captures)
+
     def test_native_filter_snapshot_and_current_file_are_bound_to_the_applied_receipt(self):
         preview,zones=exim_lists('zen.spamhaus.org!=127.255.255.252');native=NativePolicy.from_inventory(preview)
         self.runtime.observed['files'][str(self.runtime.native_list)]='e'*64

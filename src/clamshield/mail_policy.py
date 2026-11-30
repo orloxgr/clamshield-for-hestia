@@ -220,6 +220,20 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
             spam_score-=content_score;complete=False
             base.setdefault('scan_errors',[]).append('InvalidRblMeta')
             if 'spamassassin' in base:base['spamassassin']['effective_score']=None
+    if 'rbl_uri' in scan:
+        from .rbl_uri_rules import validate_result as validate_uri
+        try:
+            uri=validate_uri(scan['rbl_uri']);subjects=base.get('spamassassin',{}).get('rbl_subjects',{})
+            if (uri['revision']!=base.get('rbl',{}).get('revision') or
+                    uri['enabled']!=('spamhaus-zen' in base.get('rbl',{}).get('selected',{}).get('ip-blocklist',[])) or uri['hosts']!=subjects.get('hosts') or
+                    uri['hosts_complete']!=subjects.get('hosts_complete',False) or uri['score_set']!=subjects.get('meta',{}).get('score_set')):
+                raise ClamShieldError('URL-IP result is not bound to this message report')
+            base['rbl_uri']=uri;spam_score+=uri['score'];score_available=score_available or uri['score']!=0
+            if not uri['complete']:complete=False;base.setdefault('scan_errors',[]).append('UriRblUnavailable')
+        except ClamShieldError:
+            complete=False;base.setdefault('scan_errors',[]).append('InvalidUriRbl')
+    if scan.get('rbl_uri_error'):
+        complete=False;base.setdefault('scan_errors',[]).append('UriRblUnavailable')
     hits, suppressed, detail_bytes = [], [], 0
     for hit in scan['detections']:
         if (not isinstance(hit, dict) or hit.get('category') not in ('malware', 'phishing', 'spam') or

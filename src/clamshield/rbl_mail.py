@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from .errors import ClamShieldError,EngineError
-from .rbl_dns import Answer,DnsError,Resolver
+from .rbl_dns import Answer,DnsError,Resolver,MessageResolver
 from .rbl_runtime import RblRuntime
 from .rbl_subjects import decode,parse,validate
 
@@ -19,6 +19,7 @@ FAILURES=(ClamShieldError,DnsError,OSError,ValueError,subprocess.SubprocessError
 class UnavailableResolver:
     sent_queries=0
     def lookup(self,_name,*,deadline):return Answer('failed',reason='resolver-unavailable')
+    lookup_ns=lookup
 
 
 class MessageRbl:
@@ -101,11 +102,11 @@ class MessageRbl:
             if ip_only:source='native-ip-only'
             reason='evaluation-unavailable'
             try:
-                resolver=Resolver.system(timeout=.5,maximum_queries=24)
+                resolver=MessageResolver(Resolver.system(timeout=.5,maximum_queries=24))
             except FAILURES:
                 # Emit actual unavailable coverage without network requests.
                 # Dependent !LIST rules still need correction on this path.
-                resolver=UnavailableResolver()
+                resolver=MessageResolver(UnavailableResolver())
                 scan['complete']=False;scan.setdefault('errors',[]).append('RblUnavailable')
                 scan['rbl_error']=dict(reason=reason,revision=revision)
             if ip_only:
@@ -118,6 +119,13 @@ class MessageRbl:
             if owned_subjects is not None:
                 correction=applied.correction('owned',report,owned_subjects,scan['spam_score'])
                 if correction is not None:scan['rbl_meta']=correction
+                try:
+                    uri=applied.uri('owned',owned_subjects,scan['spam_score'],resolver=resolver,deadline=limit)
+                    if uri is not None:
+                        scan['rbl_uri']=uri
+                        if not uri['complete']:scan['complete']=False
+                except FAILURES:
+                    scan['rbl_uri_error']='unverified-uri-policy';scan['complete']=False
             scan['rbl_report']=report;scan['rbl_subject_source']=source
             if applied.native_policy is not None:
                 states=getattr(self.request,'native_rbl_eligibility',()) or ('unknown',)*len(self.request.recipients)
@@ -132,6 +140,12 @@ class MessageRbl:
                     native['rbl_meta']=correction
                     native['score']=int((correction['corrected_score']+.001)*10)/10+report['score']
                     native['complete']=native['complete'] and correction['complete']
+                try:
+                    uri=applied.uri('native',native_subjects,native['content_score'],resolver=resolver,deadline=limit)
+                    if uri is not None:
+                        native['rbl_uri']=uri;native['score']+=uri['score'];native['complete']=native['complete'] and uri['complete']
+                except FAILURES:
+                    native['rbl_uri_error']='unverified-uri-policy';native['complete']=False
                 native['rbl']=deepcopy(report);native['rbl_subject_source']=source
                 native['complete']=native['complete'] and report['complete']
                 native.pop('_rbl_payload',None)
@@ -139,4 +153,5 @@ class MessageRbl:
             self.early_verified=False
             scan.pop('rbl_meta',None);scan.pop('rbl_report',None)
             scan.pop('rbl_native',None)
+            scan.pop('rbl_uri',None)
             self.discard(scan,native,reason,getattr(self.request,'native_rbl_revision',''))

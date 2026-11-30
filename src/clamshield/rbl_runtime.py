@@ -25,6 +25,7 @@ from .rbl_settings import RblSettings,public,validate_record
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
 from .rbl_native import NativePolicy
+from .rbl_uri_rules import UriRules
 from .rbl_subjects import validate as validate_subjects
 
 CONFIG=Path('/etc/spamassassin/zz-clamshield-rbl.cf')
@@ -37,6 +38,12 @@ def replays(value):
     if value is None:return None
     if not isinstance(value,dict) or set(value)!={'native','owned'}:raise EngineError('Invalid frozen RBL engine plans')
     return {scope:Replay.from_plan(plan) for scope,plan in value.items()}
+
+
+def uri_plans(value):
+    if value is None:return None
+    if not isinstance(value,dict) or set(value)!={'native','owned'}:raise EngineError('Invalid frozen URL-IP engine plans')
+    return {scope:UriRules(plan) for scope,plan in value.items()}
 
 
 def prove_score(scope,evidence,score):
@@ -61,6 +68,8 @@ class Applied:
     native_replay: Replay | None = None
     owned_replay: Replay | None = None
     native_policy: NativePolicy | None = None
+    native_uri: UriRules | None = None
+    owned_uri: UriRules | None = None
 
     def check(self,request,discovery,*,resolver,deadline):
         return self.snapshot.check_discovered(request,discovery,
@@ -81,6 +90,16 @@ class Applied:
         plan=self.prove_inputs(scope,subjects,score)
         return plan.correct(report,subjects['meta']) if plan is not None else None
 
+    def uri(self,scope,subjects,score,*,resolver,deadline):
+        plan=self.native_uri if scope=='native' else self.owned_uri if scope=='owned' else None
+        if plan is None:return None
+        self.prove_inputs(scope,subjects,score)
+        if 'meta' not in subjects:raise EngineError('URL-IP weights require verified engine evidence')
+        policy=json.loads(self.snapshot._policy);keys=json.loads(self.snapshot._keys)
+        return plan.evaluate(revision=self.snapshot.revision,hosts=subjects.get('hosts'),hosts_complete=subjects.get('hosts_complete',False),
+            score_set=subjects['meta']['score_set'],enabled=policy['lists']['spamhaus-zen']['enabled'],resolver=resolver,
+            key=keys.get('spamhaus'),deadline=deadline)
+
 
 def zones_checked(zones):
     if (not isinstance(zones,(tuple,list)) or len(zones)>128 or
@@ -93,13 +112,13 @@ def zones_checked(zones):
 
 def receipt(value):
     if value is None:return None
-    if (not isinstance(value,dict) or set(value)-{'replay','native_policy'}!={'owner','schema','state','record','revision','zones','proof','applied_at'} or
+    if (not isinstance(value,dict) or set(value)-{'replay','native_policy','uri'}!={'owner','schema','state','record','revision','zones','proof','applied_at'} or
             value['owner']!='clamshield' or type(value['schema']) is not int or value['schema']!=1 or
             value['state'] not in ('active','review','restored') or
             type(value['applied_at']) not in (int,float) or not math.isfinite(value['applied_at']) or value['applied_at']<=0 or
             not isinstance(value['proof'],dict) or set(value['proof'])!=
                 {'native','owned','files','configuration','owned_policy'}|({'replay'} if 'replay' in value else set())|
-                ({'native_policy'} if 'native_policy' in value else set())):
+                ({'native_policy'} if 'native_policy' in value else set())|({'uri'} if 'uri' in value else set())):
         raise EngineError('Invalid applied RBL receipt')
     record=validate_record(value['record'])
     if value['revision']!=public(record)['revision']:raise EngineError('Applied RBL revision does not match its frozen settings')
@@ -110,6 +129,10 @@ def receipt(value):
             raise EngineError('Frozen RBL plans do not match their runtime proof')
     if 'native_policy' in value and value['proof']['native_policy']!=NativePolicy(value['native_policy']).digest:
         raise EngineError('Frozen native RBL policy does not match its runtime proof')
+    if 'uri' in value:
+        uri=uri_plans(value['uri'])
+        if uri is None or 'replay' not in value or value['proof']['uri']!={scope:plan.digest for scope,plan in uri.items()}:
+            raise EngineError('Frozen URL-IP plans do not match verified engine proof')
     # The complete proof is compared to newly observed trusted runtime data.
     # Reject unexpected types/oversize data before traversing it or comparing.
     try:encoded=json.dumps(value['proof'],sort_keys=True,allow_nan=False)
@@ -126,7 +149,7 @@ class RblRuntime:
 
     def _read(self,directory):return receipt(self.store._read_json(directory,FILENAME))
 
-    def bound_capture(self,revision,zones,*,deadline,replay,native_policy=None):
+    def bound_capture(self,revision,zones,*,deadline,replay,native_policy=None,uri=None):
         proof=self._capture(revision,zones,deadline=deadline)
         if replay is not None:proof=dict(proof,replay={scope:plan.digest for scope,plan in replay.items()})
         if native_policy is not None:
@@ -134,6 +157,7 @@ class RblRuntime:
             if (NativePolicy.from_inventory(preview).plan!=native_policy.plan or proof['files'].get(str(self.native_list))!=digest):
                 raise EngineError('Native RBL conditions changed since review')
             proof=dict(proof,native_policy=native_policy.digest)
+        if uri is not None:proof=dict(proof,uri={scope:plan.digest for scope,plan in uri.items()})
         return proof
 
     def native_lists(self):
@@ -207,7 +231,7 @@ class RblRuntime:
         _remaining(deadline)
         return dict(native=service,owned=owned,files=files,configuration=configuration,owned_policy=current['revision'])
 
-    def _probe(self,revision,proof,*,deadline,replay=None):
+    def _probe(self,revision,proof,*,deadline,replay=None,uri=None):
         from .mail_bridge import SEALS
         from .mail_scanners import SpamAssassin
         from .native_spam_client import NativeSpamAssassin
@@ -235,6 +259,8 @@ class RblRuntime:
                     producer_sha256=producer,require_delegation=True)
                 if not subjects['complete'] or subjects['domains']:
                     raise EngineError('RBL verification discovery did not complete')
+                if uri is not None and (not subjects.get('hosts_complete') or subjects.get('hosts')!=[]):
+                    raise EngineError('URL-IP verification requires complete bound host discovery')
                 if replay is not None:
                     meta=replay[scope].bind(subjects.get('meta'));prove_request(replay.values(),meta)
                     prove_score(scope,meta,report['score'])
@@ -242,7 +268,7 @@ class RblRuntime:
                     raise EngineError('Unexpected RBL replay producer without frozen engine plans')
         finally:os.close(fd)
 
-    def activate(self,*,expected_revision,zones,replay=None,native_policy=None):
+    def activate(self,*,expected_revision,zones,replay=None,native_policy=None,uri=None):
         """Attest already-prepared files/services, then atomically publish Apply.
 
         The transition controller supplies only reviewed native zones. No root
@@ -250,24 +276,27 @@ class RblRuntime:
         final compare-and-swap. This method changes only the private receipt.
         """
         zones=zones_checked(zones);plans=replays(replay);native_policy=NativePolicy(native_policy) if native_policy is not None else None
+        uri=uri_plans(uri)
+        if uri is not None and plans is None:raise EngineError('URL-IP plans require frozen engine evidence plans')
         with self.store.locked() as directory:
             record=self.store._read(directory);prior=self._read(directory)
             if record is None or public(record)['revision']!=expected_revision:
                 raise Conflict('RBL draft changed before activation')
         deadline=time.monotonic()+60
         RblAccess(self.settings).require(record)
-        before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy)
+        before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)
         verify(inspect('native')['dns_query_blocked'])
         from .spamassassin import SpamAssassinControls
         verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
-        self._probe(expected_revision,before,deadline=deadline,replay=plans)
-        if self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy)!=before:
+        self._probe(expected_revision,before,deadline=deadline,replay=plans,uri=uri)
+        if self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)!=before:
             raise Conflict('RBL runtime changed during activation proof')
         RblAccess(self.settings).require(record)
         value=dict(owner='clamshield',schema=1,state='active',record=record,revision=expected_revision,
             zones=zones,proof=before,applied_at=time.time())
         if plans is not None:value['replay']={scope:plan.plan for scope,plan in plans.items()}
         if native_policy is not None:value['native_policy']=native_policy.plan
+        if uri is not None:value['uri']={scope:plan.plan for scope,plan in uri.items()}
         value=receipt(value)
         with self.store.locked() as directory:
             if self.store._read(directory)!=record or self._read(directory)!=prior:
@@ -312,7 +341,8 @@ class RblRuntime:
             raise EngineError('No verified applied RBL snapshot matches the native transaction')
         plans=replays(value.get('replay'))
         native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
-        if self.bound_capture(value['revision'],value['zones'],deadline=deadline,replay=plans,native_policy=native_policy)!=value['proof']:
+        uri=uri_plans(value.get('uri'))
+        if self.bound_capture(value['revision'],value['zones'],deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)!=value['proof']:
             raise EngineError('Applied RBL runtime changed; explicit verification is required')
         with self.store.locked(blocking=False) as directory:
             if self._read(directory)!=value:raise Conflict('Applied RBL state changed during runtime verification')
@@ -320,7 +350,8 @@ class RblRuntime:
         return Applied(Snapshot(record['policy'],record['keys'],value['revision']),
                        value['proof']['files'][str(self.source)],
                        native_replay=plans['native'] if plans is not None else None,
-                       owned_replay=plans['owned'] if plans is not None else None,native_policy=native_policy)
+                       owned_replay=plans['owned'] if plans is not None else None,native_policy=native_policy,
+                       native_uri=uri['native'] if uri is not None else None,owned_uri=uri['owned'] if uri is not None else None)
 
     def status(self):
         with self.store.locked() as directory:value=self._read(directory)
@@ -329,8 +360,9 @@ class RblRuntime:
         if value['state']=='active':
             try:
                 native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
+                uri=uri_plans(value.get('uri'))
                 verified=self.bound_capture(value['revision'],value['zones'],deadline=time.monotonic()+15,
-                    replay=replays(value.get('replay')),native_policy=native_policy)==value['proof']
+                    replay=replays(value.get('replay')),native_policy=native_policy,uri=uri)==value['proof']
                 with self.store.locked() as directory:verified=verified and self._read(directory)==value
             except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):pass
         return dict(state='review' if value['state']=='active' and not verified else value['state'],verified=verified,

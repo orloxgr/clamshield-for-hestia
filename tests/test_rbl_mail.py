@@ -16,6 +16,55 @@ from test_rbl_inventory import catalog,rule
 
 
 class MessageRblTests(unittest.TestCase):
+    def uri_fixture(self):
+        from test_rbl_uri_rules import plan,HOSTS
+        replay=Replay(catalog())
+        meta=dict(schema=1,plans=[replay.digest],score_set=1,complete=True,reason=None,engine_score=1.5,
+            counts={},weights={},hits={},charges={})
+        subjects=evidence(schema=3,revision=REVISION,hosts=HOSTS,hosts_complete=True,hosts_reason=None,meta=meta)
+        self.runtime.load.return_value=Applied(Snapshot(policy('psbl','spamhaus-zen'),{'spamhaus':'fixture-key'},REVISION),
+            'b'*64,native_replay=replay,owned_replay=replay,native_uri=plan(),owned_uri=plan())
+        self.scan.update(spam_threshold=5,spam_symbols=['BODY'],spam_report=dict(version=1,complete=1,score=1.5,threshold=5,
+            engine_version='4.0.2',rules_version='fixture',reporter_sha256='e'*64,
+            rules=[dict(name='BODY',score=1.5,description='Inert body',hits=1)],rbl_subjects=subjects))
+        return subjects
+
+    def test_broker_uri_results_share_queries_and_policy_adds_one_bound_contribution(self):
+        from test_rbl_uri_rules import handler
+        from clamshield.mail_policy import evaluate,DEFAULTS
+        subjects=self.uri_fixture();self.request.native_spam_score=1.5;self.request.native_rbl_subjects=json.dumps(subjects)
+        message=self.message();native=message.native(Mock(),threshold={},deadline=time.monotonic()+2)
+        def dns_reply(data,name,*args):return reply(data,['127.0.0.2']) if name.endswith('.surriel.com') else handler(data,name,*args)
+        with DnsFixture(dns_reply) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()):
+            message.finish(self.scan,native);self.assertEqual(6,len(dns.events))
+            self.assertEqual(1,sum(name.endswith('.zen.dq.spamhaus.net') for _,name in dns.events))
+        self.assertEqual(1.5,self.scan['spam_score']);self.assertEqual(2.4,self.scan['rbl_uri']['score'])
+        self.assertEqual(6.6,native['score']);self.assertTrue(all(not row['queried'] for row in native['rbl_uri']['observations']))
+        decision=evaluate(DEFAULTS|dict(enabled=True),self.scan,sender='',sha256='a'*64)
+        self.assertAlmostEqual(6.6,decision['spam_score']);self.assertEqual('junk',decision['action'])
+        self.assertEqual(self.scan['rbl_uri'],decision['rbl_uri']);self.assertTrue(decision['scan_complete'])
+
+    def test_invalid_uri_channel_cannot_erase_independent_malware_or_base_ip_points(self):
+        from test_rbl_uri_rules import handler
+        from clamshield.mail_policy import evaluate,DEFAULTS
+        self.uri_fixture()
+        def dns_reply(data,name,*args):return reply(data,['127.0.0.2']) if name.endswith('.surriel.com') else handler(data,name,*args)
+        with DnsFixture(dns_reply) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()):self.message().finish(self.scan,None)
+        self.scan['rbl_uri']['score']=99
+        self.scan['detections']=[dict(engine='clamav',signature='Inert',category='malware')]
+        decision=evaluate(DEFAULTS|dict(enabled=True,malware_action='tag'),self.scan,sender='',sha256='a'*64)
+        self.assertEqual(('tag','malware'),(decision['action'],decision['classification']));self.assertFalse(decision['scan_complete'])
+        self.assertAlmostEqual(4.2,decision['spam_score']);self.assertIn('InvalidUriRbl',decision['scan_errors'])
+
+    def test_uri_binding_failure_does_not_discard_proven_base_rbl_or_attachment_result(self):
+        self.uri_fixture();self.scan['detections']=[dict(engine='yara',signature='Inert',category='malware')]
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()), \
+                patch('clamshield.rbl_runtime.Applied.uri',side_effect=EngineError('Private diagnostic')):
+            self.message().finish(self.scan,None)
+        self.assertEqual(2.7,self.scan['rbl_report']['score']);self.assertEqual(1.5,self.scan['spam_score'])
+        self.assertEqual(1,len(self.scan['detections']));self.assertFalse(self.scan['complete'])
+        self.assertEqual('unverified-uri-policy',self.scan['rbl_uri_error']);self.assertNotIn('Private',str(self.scan))
+
     def test_meta_existing_only_in_other_engine_is_unknown_and_cannot_bind_wrong_scope(self):
         subjects=self.meta_fixture();current=self.runtime.load.return_value
         other=Replay(catalog(rule('SC',rbl=['check_rbl',['s','bl.spamcop.net']]),

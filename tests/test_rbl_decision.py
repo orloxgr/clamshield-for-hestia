@@ -34,6 +34,20 @@ def request(**changes):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_dbl_queries_full_hosts_and_keeps_host_truncation_incomplete(self):
+        from test_rbl_subjects import evidence
+        snapshot=Snapshot(policy('spamhaus-dbl'),{'spamhaus':'fixture-key'},REVISION)
+        subjects=evidence(schema=3,revision=REVISION,domains=['example.org'],hosts_complete=True,hosts_reason=None,
+            hosts=[dict(host='bad.sub.example.org',domain='example.org'),dict(host='good.example.org',domain='example.org')])
+        with DnsFixture(lambda data,name,*_:reply(data,['127.0.1.5']) if name.startswith('bad.sub.') else reply(data,rcode=3)) as dns:
+            result=snapshot.check_discovered(request(),subjects,producer_sha256='b'*64,resolver=dns.resolver(),deadline=time.monotonic()+2)
+            self.assertEqual(['bad.sub.example.org','good.example.org'],result['context']['domains'])
+            self.assertEqual(2,len(dns.events));self.assertEqual(2.5,result['score']);self.assertTrue(result['complete'])
+        subjects.update(hosts_complete=False,hosts_reason='discovery-limit')
+        with DnsFixture(lambda data,*_:reply(data,rcode=3)) as dns:
+            result=snapshot.check_discovered(request(),subjects,producer_sha256='b'*64,resolver=dns.resolver(),deadline=time.monotonic()+2)
+        self.assertFalse(result['complete']);self.assertFalse(result['context']['domains_complete'])
+
     def check(self, dns, *enabled, native=None, domains=(), domains_complete=True, resolver=None):
         snapshot = Snapshot(policy(*enabled), {'spamrats': 'fixture-key', 'spamhaus': 'fixture-key'}, REVISION)
         return snapshot.check(native or request(), domains=domains, domains_complete=domains_complete,

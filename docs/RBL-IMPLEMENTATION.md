@@ -832,3 +832,58 @@ meta/broker/runtime binding and the legacy migration gate remain unfinished.
 Public transitions, health, lifecycle/default/recovery wiring and full installed
 acceptance also remain required. No shared service/configuration, package, real
 message, provider credential/public query or live operation occurred. Goal active.
+
+
+## Frozen URI-IP evaluation and broker scoring — 2026-11-30
+
+UriRules compiles the installed SBL/CSS URL host-IP and nameserver-IP A predicates
+into a credential-free plan with all four installed score sets. Both/individual
+host and NS modes remain distinct. Unknown TXT/regex/dataset-policy forms require
+review; they are not reinterpreted as the SMTP peer. Operational reply predicates
+are diagnostic only and add no points even if an installed rule assigned a score.
+The proposed aggregation is the greatest matching installed URI weight once per
+message; this must appear in the public migration review before activation.
+
+The executor consumes validated full-host metadata, resolves at most four NS names
+and eight A addresses per lookup, and shares bounded per-message A/NS/provider
+answers between native and owned evaluations. It does not query a provider for
+private/multicast/scoped literals. A/NS/ZEN observations keep actual queried flags,
+truncation and controlled errors without storing keyed query names. Partial or
+administrative replies remain incomplete and score zero. A confirmed independent
+match may retain its selected weight despite other incomplete coverage. Frozen
+result validation replays the recorded inputs without DNS or current settings.
+
+Optional private runtime URI plans are bound to the applied engine proof and
+verified producer/score set. The broker evaluates available owned/native scopes
+against one message resolver. Managed policy validates the revision, selected
+provider, hosts and actual score set before adding the URI contribution once.
+Native handling retains its separate recorded contribution. URI binding/format
+failure cannot erase the proven base IP result or independent AV/YARA evidence.
+The controller does not yet prepare/promote these optional plans: its URI migration
+refusal and unavailable public Apply remain in force.
+
+DBL now uses full hostnames from schema3, honoring subdomain-specific listings;
+[Spamhaus's guidance](https://www.spamhaus.org/faqs/domain-blocklist/) explicitly
+supports full-host queries. Literal IP URLs remain excluded from DBL. Host
+truncation makes DBL incomplete. Older schema1/2 evidence remains readable under
+its original trimmed-domain interpretation; stored old results are not rewritten.
+
+Final guarded subset:412 tests, zero skips. Actual installed native/owned parsing
+produces six URI rules per scope. With actual SA MIME host evidence and loopback
+NS/A/provider answers, both source plans score0.644; seven DNS requests include
+one provider query, and the second plan sends no further requests. Results round-
+trip through frozen validation and contain no key. A broker/policy fixture verifies
+content1.5 + peer2.7 + URI2.4 =6.6 once, selecting Junk, with one shared provider
+query and unchanged original content score. Forged URI points are excluded while
+selected malware Tag remains effective. URI binding failure likewise preserves
+base IP/attachment findings. Changed private URI plans fail the old runtime proof.
+Actual MIME DBL evidence now queries three full hosts, retains per-host scores
+4/2.5/2.5 and contributes4 once. Existing SMTP, key/privacy, meta and packet proofs
+remain covered. No shared configuration/service or live operation occurred.
+
+Remaining before public activation: wire URI plans into reviewed transition
+preparation/apply/restore, preserve their baseline across the owned DNS-deny overlay,
+resolve URI-dependent metas and differing native/owned URI-exclusion views, expose
+actual URI contributions/proposed aggregation in review, then complete public jobs,
+per-list current health, lifecycle/fresh defaults/recovery and installed acceptance.
+The full goal remains active; this is not installed Apply/SMTP/lifecycle completion.
