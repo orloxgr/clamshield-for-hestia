@@ -13,6 +13,7 @@ from .errors import ClamShieldError
 from .rbl_catalog import CATALOG
 from .rbl_decision import validate_report
 from .rbl_inventory import CODES,identify,meta_inventory,origins,summarize
+from .rbl_meta import Expression,NAME
 
 
 class Replay:
@@ -38,20 +39,99 @@ class Replay:
         rules={}
         for name in ordered:
             weights=[0]*4 if name.startswith('__') else rows[name]['scores']
-            if any(type(value) not in (int,float) or not math.isfinite(value) or abs(value)>100 for value in weights):
+            if any(type(value) not in (int,float) or abs(value)>100 or not math.isfinite(value) for value in weights):
                 raise ClamShieldError('RBL replay weights need migration review')
             rules[name]=dict(expression=expressions[name].text,scores=weights,
                 kind='category-signal' if name in pure else 'mixed')
-        bindings={name:dict(id=identifier,codes=sorted({code for codes in CODES[identifier].values()
-            for code in codes if predicate(code)})) for name,(identifier,predicate) in leaves.items()}
+        bindings={}
+        for name,(identifier,predicate) in leaves.items():
+            categories={category:[bool(predicate(code)) for code in codes] for category,codes in CODES[identifier].items()}
+            if all(all(values) or not any(values) for values in categories.values()):
+                bindings[name]=dict(id=identifier,categories=sorted(category for category,values in categories.items() if all(values)))
+            else:
+                bindings[name]=dict(id=identifier,codes=sorted({code for codes in CODES[identifier].values() for code in codes if predicate(code)}))
         plan=dict(schema=1,leaves=bindings,rules=rules,order=ordered,inputs=sorted(inputs))
+        self._load(plan)
+
+    def _load(self,plan):
+        if (not isinstance(plan,dict) or set(plan)!={'schema','leaves','rules','order','inputs'} or
+                type(plan['schema']) is not int or plan['schema']!=1 or
+                not isinstance(plan['leaves'],dict) or len(plan['leaves'])>128 or
+                not isinstance(plan['rules'],dict) or len(plan['rules'])>32 or
+                not isinstance(plan['order'],list) or not isinstance(plan['inputs'],list) or len(plan['inputs'])>128):
+            raise ClamShieldError('Invalid frozen RBL replay plan')
+        leaves,rules=plan['leaves'],plan['rules'];expressions={}
+        if any(not isinstance(name,str) or not NAME.fullmatch(name) for name in (*leaves,*rules,*plan['inputs'])):
+            raise ClamShieldError('Invalid frozen RBL rule name')
+        for binding in leaves.values():
+            if (not isinstance(binding,dict) or set(binding) not in ({'id','codes'},{'id','categories'}) or
+                    not isinstance(binding['id'],str) or binding['id'] not in CATALOG):
+                raise ClamShieldError('Invalid frozen RBL input binding')
+            key='categories' if 'categories' in binding else 'codes';values=binding[key]
+            allowed=set(CODES[binding['id']]) if key=='categories' else set().union(*CODES[binding['id']].values())
+            if (not isinstance(values,list) or len(values)>1024 or any(not isinstance(value,str) or value not in allowed for value in values) or
+                    values!=sorted(set(values))):raise ClamShieldError('Invalid frozen RBL input predicate')
+        for name,rule in rules.items():
+            if (not isinstance(rule,dict) or set(rule)!={'expression','scores','kind'} or not isinstance(rule['scores'],list) or
+                    len(rule['scores'])!=4 or any(type(score) not in (int,float) or abs(score)>100 or not math.isfinite(score) for score in rule['scores']) or
+                    name.startswith('__') and rule['scores']!=[0]*4):
+                raise ClamShieldError('Invalid frozen RBL meta weight')
+            expressions[name]=Expression(rule['expression'])
+            if expressions[name].text!=rule['expression']:raise ClamShieldError('Noncanonical frozen RBL expression')
+        names=set().union(*(expression.names for expression in expressions.values()))
+        if (set(leaves)&set(rules) or len(set(plan['inputs'])|set(rules))>128 or
+                plan['inputs']!=sorted(names-set(leaves)-set(rules)) or set(leaves)-names):
+            raise ClamShieldError('Invalid frozen RBL dependency inputs')
+        ordered=[];pending=set(rules);pure={}
+        while pending:
+            ready=sorted(name for name in pending if not expressions[name].names&pending)
+            if not ready:raise ClamShieldError('Cyclic frozen RBL dependencies')
+            for name in ready:
+                expression=expressions[name]
+                if expression.names and all(item in leaves or item in pure for item in expression.names):
+                    identifiers={leaves[item]['id'] if item in leaves else pure[item] for item in expression.names}
+                    if len(identifiers)==1 and expression.truth(dict.fromkeys(expression.names,0)) is False:pure[name]=identifiers.pop()
+                if rules[name]['kind']!=('category-signal' if name in pure else 'mixed'):
+                    raise ClamShieldError('Frozen RBL rule kind contradicts its dependencies')
+            ordered.extend(ready);pending.difference_update(ready)
+        if plan['order']!=ordered:raise ClamShieldError('Invalid frozen RBL evaluation order')
         encoded=json.dumps(plan,sort_keys=True,separators=(',',':'),allow_nan=False)
         if len(encoded)>262144:raise ClamShieldError('RBL replay plan exceeds its limit')
-        self._plan=encoded;self._expressions={name:expressions[name] for name in ordered}
+        self._plan=encoded;self._expressions=expressions
         self.digest=hashlib.sha256(encoded.encode()).hexdigest()
+
+    @classmethod
+    def from_plan(cls,plan):
+        value=cls.__new__(cls);value._load(plan);return value
 
     @property
     def plan(self):return json.loads(self._plan)
+
+    @property
+    def request(self):
+        plan=self.plan
+        return dict(sha256=self.digest,inputs=plan['inputs'],rules=sorted(plan['rules']))
+
+    def bind(self,evidence):
+        """The caller authenticates the service/producer/message envelope."""
+        from .rbl_meta_evidence import validate
+        evidence=validate(evidence);plan=self.plan
+        if (self.digest not in evidence['plans'] or evidence['reason'] in ('invalid-runtime','evidence-limit') or
+                not set(plan['inputs'])<=set(evidence['counts']) or not set(plan['rules'])<=set(evidence['weights'])):
+            raise ClamShieldError('RBL replay evidence does not match the frozen plan')
+        for name,rule in plan['rules'].items():
+            if evidence['weights'][name]!=rule['scores'][evidence['score_set']]:
+                raise ClamShieldError('RBL replay engine weight changed')
+        return evidence
+
+    def correct(self,report,evidence):
+        """Separate immutable correction, with its actual decision-time inputs."""
+        evidence=self.bind(evidence);plan=self.plan
+        result=self.evaluate(report,counts={name:evidence['counts'][name] for name in plan['inputs']},
+            original_hits={name:evidence['hits'][name] for name in plan['rules']},score_set=evidence['score_set'],
+            engine_complete=evidence['reason']!='engine-incomplete')
+        return result|dict(engine_score=evidence['engine_score'],corrected_score=evidence['engine_score']+result['adjustment'],
+            plan=plan,evidence=evidence)
 
     @staticmethod
     def _leaf(binding,report):
@@ -64,7 +144,9 @@ class Replay:
                 outcomes.append(0 if check['reason']=='no-domains' and report['context']['domains_complete'] else None)
                 continue
             item=next(row for row in check['observations'] if row['id']==identifier)
-            if item['state']=='listed':outcomes.append(int(bool(set(item['codes'])&set(binding['codes']))))
+            if item['state']=='listed':
+                key='categories' if 'categories' in binding else 'codes'
+                outcomes.append(int(bool(set(item[key])&set(binding[key]))))
             elif item['state']=='not-listed':outcomes.append(0)
             else:outcomes.append(None)
         if 1 in outcomes:return 1
@@ -97,3 +179,16 @@ class Replay:
         return dict(schema=1,plan_sha256=self.digest,score_set=score_set,
             complete=engine_complete and report['complete'] and all(row['truth'] is not None for row in results),
             adjustment=math.fsum(row['after']-row['before'] for row in results),rules=deepcopy(results))
+
+
+def validate_correction(value,report):
+    """Validate stored decision-time math without consulting today's settings."""
+    if not isinstance(value,dict) or 'plan' not in value or 'evidence' not in value:
+        raise ClamShieldError('Invalid frozen RBL correction')
+    plan=Replay.from_plan(value['plan']);expected=plan.correct(report,value['evidence'])
+    try:
+        actual=json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
+        correct=json.dumps(expected,sort_keys=True,separators=(',',':'),allow_nan=False)
+    except (ValueError,TypeError,RecursionError):raise ClamShieldError('Invalid frozen RBL correction data') from None
+    if len(actual)>524288 or actual!=correct:raise ClamShieldError('RBL correction contradicts its frozen inputs')
+    return deepcopy(expected)

@@ -152,7 +152,8 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
     try:
         score_available = scan.get('spam_score') is not None
         spam_score = finite(scan.get('spam_score'), -1000, 1000000) if score_available else 0
-        if not score_available and complete: return incomplete()
+        if not score_available and complete:
+            complete=False;base.setdefault('scan_errors',[]).append('SpamUnavailable')
         if 'spam_threshold' in scan and score_available:
             threshold = finite(scan['spam_threshold'], -1000000, 1000000)
             symbols = scan.get('spam_symbols', [])
@@ -178,7 +179,11 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
                 if 'rbl_subjects' in detail:
                     base['spamassassin']['rbl_subjects']=deepcopy(detail['rbl_subjects'])
     except ClamShieldError:
-        return incomplete()
+        # A malformed spam/report channel is not evidence that an independently
+        # verified attachment detection disappeared. Exclude only this score.
+        score_available=False;spam_score=0;complete=False;base.pop('spamassassin',None)
+        base.setdefault('scan_errors',[]).append('InvalidSpamReport')
+    content_score=spam_score
     if 'rbl_report' in scan:
         from .rbl_decision import validate_report as validate_rbl
         try:
@@ -197,6 +202,24 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
             if not report['complete']:
                 complete=False
                 base.setdefault('scan_errors',[]).append('RblUnavailable')
+    if 'rbl_meta' in scan:
+        from .rbl_meta_replay import validate_correction
+        try:
+            correction=validate_correction(scan['rbl_meta'],base.get('rbl'))
+            original=base.get('spamassassin',{});subjects=original.get('rbl_subjects',{})
+            if (not original or subjects.get('meta')!=correction['evidence'] or
+                    subjects.get('revision')!=base['rbl']['revision'] or correction['engine_score']!=content_score):
+                raise ClamShieldError('RBL correction is not bound to the original message report')
+            spam_score+=correction['adjustment']
+            original['rbl_meta']=correction;original['effective_score']=correction['corrected_score']
+            if not correction['complete']:
+                complete=False;base.setdefault('scan_errors',[]).append('RblMetaUnavailable')
+        except ClamShieldError:
+            # Do not retain possibly false absence-rule points, or discard AV
+            # findings, when an internal replay correction cannot be verified.
+            spam_score-=content_score;complete=False
+            base.setdefault('scan_errors',[]).append('InvalidRblMeta')
+            if 'spamassassin' in base:base['spamassassin']['effective_score']=None
     hits, suppressed, detail_bytes = [], [], 0
     for hit in scan['detections']:
         if (not isinstance(hit, dict) or hit.get('category') not in ('malware', 'phishing', 'spam') or
@@ -223,7 +246,9 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
     for category in ('malware', 'phishing'):
         if any(h['category'] == category for h in hits):
             choices.append((policy[category + '_action'], category))
-    spam_score += policy['signature_spam_score'] * sum(h['category'] == 'spam' for h in hits)
+    spam_hits=sum(h['category']=='spam' for h in hits)
+    spam_score+=policy['signature_spam_score']*spam_hits
+    score_available=score_available or bool(spam_hits)
     spam_allowed = matches_sender(policy['allow_senders'], sender)
     native_listed=bool(native and native['listing_codes'])
     if not spam_allowed:

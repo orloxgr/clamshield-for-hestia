@@ -438,8 +438,12 @@ $status->finish(); $mail->finish(); $sa->finish();
         self.assertEqual(dict(score=2.5, required_score=8, symbols=['GTUBE'], revision='a'*64), result['spamassassin'])
         for forged in ({'spam_threshold': float('nan')}, {'spam_symbols': ['A\nFORGED']},
                        {'spamassassin_revision': 'not-a-hash'}):
-            self.assertEqual('deliver', evaluate(MAIL_DEFAULTS | {'enabled': True}, report | forged,
-                                             sender='test@example.test', sha256='b'*64)['action'])
+            partial=evaluate(MAIL_DEFAULTS | {'enabled': True}, report | forged,sender='test@example.test',sha256='b'*64)
+            # Invalid SA metadata excludes its2.5 points, while the separate
+            # confirmed ClamAV spam signature still follows the user's policy.
+            self.assertEqual('junk',partial['action']);self.assertEqual(5,partial['spam_score'])
+            self.assertFalse(partial['scan_complete']);self.assertNotIn('spamassassin',partial)
+            self.assertIn('InvalidSpamReport',partial['scan_errors'])
 
     def test_tenant_cannot_query_catalog_status_or_queue_server_controls(self):
         class Hestia:

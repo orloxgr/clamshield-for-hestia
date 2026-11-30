@@ -14,6 +14,8 @@ from clamshield.rbl_runtime import RblRuntime
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_sa import ZONES
 from test_rbl import DnsFixture,reply
+from test_rbl_inventory import catalog,rule
+from clamshield.rbl_meta_replay import Replay
 
 
 class FixtureRuntime(RblRuntime):
@@ -29,6 +31,21 @@ class FixtureRuntime(RblRuntime):
 
 @unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
 class RuntimeTests(unittest.TestCase):
+    def test_private_applied_receipt_freezes_distinct_engine_plans_and_rejects_changed_plan(self):
+        native=Replay(catalog(rule('PSBL',rbl=['check_rbl',['p','psbl.surriel.com']]),
+            rule('META',[0,1,0,1],meta='HEADER && PSBL',dependencies=['HEADER','PSBL'])))
+        owned=Replay(catalog())
+        self.runtime.activate(expected_revision=self.saved['revision'],zones=[],replay={'native':native.plan,'owned':owned.plan})
+        applied=self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertEqual(native.digest,applied.native_replay.digest);self.assertEqual(owned.digest,applied.owned_replay.digest)
+        captures=self.runtime.captures
+        with self.store.locked() as directory:
+            value=self.store._read_json(directory,'rbl-applied.json')
+            value['replay']['native']['rules']['META']['scores'][1]=9
+            self.store._write_json(directory,'rbl-applied.json',value)
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertEqual(captures,self.runtime.captures)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name);self.root.chmod(0o700)
@@ -167,13 +184,17 @@ class RuntimeTests(unittest.TestCase):
         path.write_text('{"schema":1,"schema":2}')
         with self.assertRaises(ClamShieldError):self.store.read()
 
-    def probe_reports(self,native_change=None,owned_change=None):
+    def probe_reports(self,native_change=None,owned_change=None,*,replay=None):
         from test_rbl_subjects import evidence
         from clamshield.mail_bridge import validate_snapshot
         revision=self.saved['revision'];marker='CLAMSHIELD_RBL_READY_'+revision[:16]
         metadata=evidence(revision=revision,producer_sha256='d'*64,domains=[])
+        if replay is not None:
+            metadata.update(schema=2,meta=dict(schema=1,plans=sorted({plan.digest for plan in replay.values()}),score_set=1,
+                complete=True,reason=None,engine_score=1.5,counts={},weights={},hits={},charges={}))
         native=dict(report=marker,rbl_subjects=deepcopy(metadata))
         owned=dict(symbols=[marker,'CLAMSHIELD_CONFIG_'+('c'*16)],rbl_subjects=deepcopy(metadata),_peer={'pid':123,'birth':456})
+        if replay is not None:native['score']=owned['score']=1.5
         if native_change:native_change(native)
         if owned_change:owned_change(owned)
         seen=[]
@@ -188,7 +209,7 @@ class RuntimeTests(unittest.TestCase):
              patch('clamshield.mail_scanners.SpamAssassin.scan',side_effect=scan(owned)), \
              patch('clamshield.spamassassin_binding.process',return_value={}), \
              patch('clamshield.spamassassin.SpamAssassinControls.verify_contributions'):
-            real._probe(revision,self.runtime.observed,deadline=time.monotonic()+2)
+            real._probe(revision,self.runtime.observed,deadline=time.monotonic()+2,replay=replay)
         self.assertEqual(2,len(seen))
         with self.assertRaises(OSError):os.fstat(seen[0])
 
@@ -200,6 +221,19 @@ class RuntimeTests(unittest.TestCase):
                             ('native',lambda report:report.update(report='No canary'))):
             with self.subTest(field=field),self.assertRaises((ClamShieldError,EngineError)):
                 self.probe_reports(change if field=='native' else None,change if field=='owned' else None)
+
+    def test_probe_requires_frozen_replay_plans_exact_inputs_and_original_engine_score(self):
+        plan=Replay(catalog());plans={'native':plan,'owned':plan}
+        self.probe_reports(replay=plans)
+        for change in (lambda report:report.update(score=4),
+                lambda report:report['rbl_subjects']['meta'].update(plans=['f'*64]),
+                lambda report:report['rbl_subjects']['meta']['counts'].update(UNREQUESTED=0),
+                lambda report:report['rbl_subjects']['meta'].update(complete=False,reason='evidence-limit')):
+            with self.assertRaises((ClamShieldError,EngineError)):self.probe_reports(native_change=change,replay=plans)
+        def unexpected(report):
+            report['rbl_subjects'].update(schema=2,meta=dict(schema=1,plans=[plan.digest],score_set=1,
+                complete=True,reason=None,engine_score=1.5,counts={},weights={},hits={},charges={}))
+        with self.assertRaises(EngineError):self.probe_reports(native_change=unexpected)
 
     def test_incomplete_probe_never_proves_runtime_readiness(self):
         def incomplete(report):report['rbl_subjects'].update(complete=False,reason='parser-incomplete')

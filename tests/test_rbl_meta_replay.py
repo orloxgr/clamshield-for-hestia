@@ -5,10 +5,11 @@ import unittest
 
 from clamshield.errors import ClamShieldError
 from clamshield.rbl_decision import Snapshot
-from clamshield.rbl_meta_replay import Replay
+from clamshield.rbl_meta_replay import Replay,validate_correction
 from test_rbl import DnsFixture,reply
 from test_rbl_decision import policy,request,REVISION
 from test_rbl_inventory import catalog,rule
+from test_rbl_subjects import evidence as subjects
 
 
 def leaf(name,identifier,condition=None):
@@ -26,6 +27,73 @@ def check(dns,*enabled,domains=(),complete=True):
 
 
 class ReplayTests(unittest.TestCase):
+    def policy_fixture(self,dns):
+        plan=Replay(catalog(leaf('SC','s'),meta('NO_SC','HEADER && !SC',['HEADER','SC'],6)))
+        report=check(dns,'psbl','spamcop')
+        evidence=dict(schema=1,plans=[plan.digest],score_set=1,complete=True,reason=None,engine_score=6.7,
+            counts={'HEADER':1},weights={'NO_SC':6},hits={'NO_SC':1},charges={'NO_SC':6})
+        metadata=subjects(schema=2,revision=REVISION,domains=[],meta=evidence)
+        detail=dict(score=6.7,threshold=5,engine_version='fixture',rules_version='fixture',reporter_sha256='b'*64,
+            rules=[dict(name='HEADER',score=.7,description='Inert content signal',hits=1),
+                   dict(name='NO_SC',score=6,description='Inert mixed rule',hits=1)],rbl_subjects=metadata)
+        return dict(complete=True,errors=[],spam_score=6.7,spam_threshold=5,spam_symbols=['HEADER','NO_SC'],
+            spam_report=detail,detections=[],rbl_report=report,rbl_meta=plan.correct(report,evidence))
+
+    def test_mail_policy_consumes_correction_once_without_rewriting_original_engine_report(self):
+        from clamshield.mail_policy import effective,evaluate
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns:scan=self.policy_fixture(dns)
+        original=deepcopy(scan);policy=effective({'enabled':True})
+        first=evaluate(policy,scan,sender='',sha256='a'*64);second=evaluate(policy,scan,sender='',sha256='a'*64)
+        self.assertEqual(original,scan);self.assertEqual(first,second)
+        self.assertAlmostEqual(3.4,first['spam_score']);self.assertEqual('deliver',first['action'])
+        self.assertEqual('incomplete',first['classification']);self.assertFalse(first['scan_complete'])
+        self.assertEqual(6.7,first['spamassassin']['score']);self.assertAlmostEqual(.7,first['spamassassin']['effective_score'])
+        self.assertEqual(6,first['spamassassin']['rules'][1]['score']);self.assertEqual(2.7,first['rbl']['score'])
+
+    def test_true_negative_preserves_configured_rule_but_unverified_correction_adds_no_points_or_hides_av(self):
+        from clamshield.mail_policy import effective,evaluate
+        with DnsFixture(lambda data,*_:reply(data,rcode=3)) as dns:scan=self.policy_fixture(dns)
+        self.assertEqual(0,scan['rbl_meta']['adjustment'])
+        result=evaluate(effective({'enabled':True}),scan,sender='',sha256='a'*64)
+        self.assertEqual('junk',result['action']);self.assertEqual(6.7,result['spam_score'])
+        for mismatch in ('adjustment','engine_score','missing-report','malformed-metadata'):
+            invalid=deepcopy(scan)
+            if mismatch=='adjustment':invalid['rbl_meta']['adjustment']=10
+            elif mismatch=='engine_score':invalid['spam_report']['rbl_subjects']['meta']['engine_score']=7.7
+            elif mismatch=='malformed-metadata':invalid['spam_report']['rbl_subjects']['meta']['weights']['NO_SC']=True
+            else:invalid.pop('spam_report')
+            result=evaluate(effective({'enabled':True}),invalid,sender='',sha256='a'*64)
+            self.assertEqual('deliver',result['action']);self.assertIn(result['spam_score'],(0,None))
+            self.assertFalse(result['scan_complete']);self.assertIn('InvalidRblMeta',result['scan_errors'])
+            invalid['detections']=[dict(engine='clamav',signature='Inert',category='malware')]
+            result=evaluate(effective({'enabled':True,'malware_action':'tag'}),invalid,sender='',sha256='a'*64)
+            self.assertEqual('tag',result['action']);self.assertEqual('malware',result['classification'])
+
+    def test_unavailable_spam_score_does_not_discard_independent_malware_policy(self):
+        from clamshield.mail_policy import effective,evaluate
+        scan=dict(complete=True,errors=[],spam_score=None,detections=[dict(engine='clamav',signature='Inert',category='malware')])
+        result=evaluate(effective({'enabled':True,'malware_action':'tag'}),scan,sender='',sha256='a'*64)
+        self.assertEqual('tag',result['action']);self.assertEqual('malware',result['classification'])
+        self.assertFalse(result['scan_complete']);self.assertIn('SpamUnavailable',result['scan_errors'])
+
+    def test_trusted_producer_charge_correction_is_bound_to_plan_and_score_set(self):
+        plan=Replay(catalog(leaf('WL','w'),meta('NO_WL','HEADER && !WL',['HEADER','WL'])))
+        self.assertEqual({'sha256':plan.digest,'inputs':['HEADER'],'rules':['NO_WL']},plan.request)
+        evidence=dict(schema=1,plans=[plan.digest],score_set=1,complete=True,reason=None,engine_score=1.7,
+            counts={'HEADER':1},weights={'NO_WL':1},hits={'NO_WL':1},charges={'NO_WL':1})
+        with DnsFixture(lambda data,*_:reply(data,rcode=2)) as dns:report=check(dns,'dnswl')
+        result=plan.correct(report,evidence)
+        self.assertEqual(result,validate_correction(result,report))
+        stored=deepcopy(result);stored['adjustment']=4
+        with self.assertRaises(ClamShieldError):validate_correction(stored,report)
+        stored=deepcopy(result);stored['schema']=True
+        with self.assertRaises(ClamShieldError):validate_correction(stored,report)
+        self.assertAlmostEqual(.7,result['corrected_score']);self.assertEqual(-1,result['adjustment'])
+        self.assertFalse(result['complete']);self.assertEqual(1.7,evidence['engine_score'])
+        for changes in ({'plans':['f'*64]},{'weights':{'NO_WL':2},'charges':{'NO_WL':2}},
+                {'counts':{}},{'complete':False,'reason':'evidence-limit','counts':{},'weights':{},'hits':{},'charges':{}}):
+            with self.subTest(changes=changes),self.assertRaises(ClamShieldError):plan.correct(report,evidence|changes)
+
     def evaluate(self,plan,report,*,counts=None,hits=None,complete=True):
         return plan.evaluate(report,counts=counts or dict.fromkeys(plan.plan['inputs'],0),
             original_hits=hits or dict.fromkeys(plan.plan['rules'],0),score_set=1,engine_complete=complete)
@@ -99,7 +167,7 @@ class ReplayTests(unittest.TestCase):
         value=catalog(rule('SBL',rbl=['check_rbl',['s','private-key.sbl.dq.spamhaus.net']]),
             meta('CONTENT','SBL && HEADER',['SBL','HEADER']))
         plan=Replay(value)
-        self.assertNotIn('127.0.0.4',plan.plan['leaves']['SBL']['codes'])
+        self.assertNotIn('xbl',plan.plan['leaves']['SBL']['categories'])
         with DnsFixture(lambda data,*_:reply(data,['127.0.0.4'])) as dns:
             result=self.evaluate(plan,check(dns,'spamhaus-zen'),counts={'HEADER':1})
         self.assertFalse(result['rules'][0]['truth']);self.assertEqual(0,result['adjustment'])
@@ -125,6 +193,24 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(fields=fields),self.assertRaises(ClamShieldError):plan.evaluate(report,**(valid|fields))
         changed=deepcopy(report);changed['checks'][0]['observations'][0]['codes']=['127.0.0.38']
         with self.assertRaises(ClamShieldError):plan.evaluate(changed,**valid)
+
+    def test_frozen_plan_roundtrip_never_uses_current_weights_and_rejects_false_dependencies(self):
+        value=Replay(catalog(leaf('PSBL','p'),meta('CONTENT','HEADER && PSBL',['HEADER','PSBL'],2)))
+        saved=value.plan;restored=Replay.from_plan(saved);self.assertEqual(value.digest,restored.digest)
+        self.assertEqual(['spam'],saved['leaves']['PSBL']['categories'])
+        mutations=[]
+        for change in ('weight','kind','order','input','code','expression','cycle'):
+            item=deepcopy(saved)
+            if change=='weight':item['rules']['CONTENT']['scores']=[0,None,0,0]
+            elif change=='kind':item['rules']['CONTENT']['kind']='category-signal'
+            elif change=='order':item['order']=[]
+            elif change=='input':item['inputs']=[]
+            elif change=='code':item['leaves']['PSBL']={'id':'psbl','codes':['127.0.0.38']}
+            elif change=='expression':item['rules']['CONTENT']['expression']='system(HEADER)'
+            else:item['rules']['CONTENT']['expression']='CONTENT && PSBL'
+            mutations.append(item)
+        for item in mutations:
+            with self.assertRaises(ClamShieldError):Replay.from_plan(item)
 
 
 if __name__=='__main__':unittest.main()

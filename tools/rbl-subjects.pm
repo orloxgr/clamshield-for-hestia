@@ -6,6 +6,7 @@ use Mail::SpamAssassin::Plugin;
 use Mail::SpamAssassin::Conf;
 use JSON::PP;
 use Digest::SHA qw(sha256_hex);
+use Scalar::Util qw(looks_like_number);
 our @ISA = qw(Mail::SpamAssassin::Plugin);
 my $producer_sha256;
 {
@@ -31,8 +32,30 @@ sub new {
       return $Mail::SpamAssassin::Conf::INVALID_VALUE if keys(%$zones) >= 128 && !$zones->{$value};
       $zones->{$value} = 1; return;
     }},
+    {setting=>'clamshield_rbl_meta_plan', is_priv=>1, code=>sub {
+      my ($conf,$key,$value)=@_;
+      return $Mail::SpamAssassin::Conf::INVALID_VALUE unless $value =~ /\A[a-f0-9]{64}\z/;
+      my $plans=$conf->{clamshield_rbl_meta_plans} //= {};
+      return $Mail::SpamAssassin::Conf::INVALID_VALUE if keys(%$plans)>=2 && !$plans->{$value};
+      $plans->{$value}=1;return;
+    }},
+    {setting=>'clamshield_rbl_meta_input', is_priv=>1, code=>sub {return register_name($_[0],$_[1],$_[2],128);}},
+    {setting=>'clamshield_rbl_meta_rule', is_priv=>1, code=>sub {return register_name($_[0],$_[1],$_[2],64);}},
   ]);
   return $self;
+}
+
+sub register_name {
+  my ($conf,$key,$value,$limit)=@_;
+  return $Mail::SpamAssassin::Conf::INVALID_VALUE unless $value =~ /\A[A-Za-z_][A-Za-z0-9_]{0,127}\z/;
+  my $names=$conf->{$key} //= {};
+  return $Mail::SpamAssassin::Conf::INVALID_VALUE if keys(%$names)>=$limit && !$names->{$value};
+  $names->{$value}=1;return;
+}
+
+sub numeric {
+  my ($value,$bound)=@_;
+  return defined($value) && !ref($value) && looks_like_number($value) && $value==$value && abs($value)<=$bound;
 }
 
 sub valid_domain {
@@ -63,7 +86,60 @@ sub delegated {
 
 sub check_start {
   my ($self, $options) = @_;
-  $options->{permsgstatus}->set_tag('CLAMSHIELDRBLSUBJECTS', \&subjects);
+  my $pms=$options->{permsgstatus};
+  $pms->{clamshield_rbl_meta_hits}={};$pms->{clamshield_rbl_meta_charges}={};
+  $pms->set_tag('CLAMSHIELDRBLSUBJECTS', \&subjects);
+}
+
+sub hit_rule {
+  my ($self,$options)=@_;my $pms=$options->{permsgstatus};my $name=$options->{rulename};
+  my $wanted=$pms->{conf}->{clamshield_rbl_meta_rule};
+  return unless ref($wanted) eq 'HASH' && $wanted->{$name};
+  return unless ($pms->{conf}->{test_types}{$name}//-1)==$Mail::SpamAssassin::Conf::TYPE_META_TESTS;
+  my $hits=$pms->{clamshield_rbl_meta_hits} //= {};
+  my $charges=$pms->{clamshield_rbl_meta_charges} //= {};
+  my $score=$name =~ /\A__/ ? 0 : $options->{score};
+  if (!numeric($score,100) || ++$hits->{$name}>1) {$pms->{clamshield_rbl_meta_invalid}=1;return;}
+  $charges->{$name} += $score;
+}
+
+sub replay {
+  my ($pms)=@_;my $conf=$pms->{conf};
+  my $plans=$conf->{clamshield_rbl_meta_plans};return undef unless ref($plans) eq 'HASH' && keys(%$plans);
+  my $set=$conf->get_score_set();my $score=$pms->get_score();
+  my $invalid=$pms->{clamshield_rbl_meta_invalid} || !numeric($score,1000000) ||
+    !numeric($set,3) || $set<0 || int($set)!=$set;
+  my $result={schema=>1,plans=>[sort keys %$plans],score_set=>$invalid ? 0 : 0+$set,
+    engine_score=>numeric($score,1000000) ? 0+$score : 0,
+    complete=>JSON::PP::true,reason=>undef,counts=>{},weights=>{},hits=>{},charges=>{}};
+  my $reason=($pms->{rule_errors} || $pms->{deadline_exceeded}) ? 'engine-incomplete' : undef;
+  my $ready=$pms->{tests_already_hit};
+  if (ref($ready) ne 'HASH') {$invalid=1;$ready={};}
+  for my $name (sort keys %{$conf->{clamshield_rbl_meta_input}//{}}) {
+    my $count=$ready->{$name};
+    if (!defined($count)) {$result->{counts}{$name}=undef;$reason //= 'unready-input';next;}
+    if (!numeric($count,1000) || $count<0 || int($count)!=$count) {$invalid=1;next;}
+    $result->{counts}{$name}=0+$count;
+  }
+  for my $name (sort keys %{$conf->{clamshield_rbl_meta_rule}//{}}) {
+    my $weight=$name =~ /\A__/ ? 0 : $conf->{scores}{$name};
+    if (!defined($weight) || ($conf->{test_types}{$name}//-1)!=$Mail::SpamAssassin::Conf::TYPE_META_TESTS) {
+      # A shared request can include a meta that exists only in the other
+      # service's configuration. It is unknown here, never a zero-score rule.
+      $result->{weights}{$name}=undef;$result->{hits}{$name}=0;$result->{charges}{$name}=0;
+      $reason //= 'unavailable-rule';next;
+    }
+    if (!numeric($weight,100)) {$invalid=1;next;}
+    $result->{weights}{$name}=0+$weight;
+    $result->{hits}{$name}=0+($pms->{clamshield_rbl_meta_hits}{$name}//0);
+    $result->{charges}{$name}=0+($pms->{clamshield_rbl_meta_charges}{$name}//0);
+    $invalid=1 if abs($result->{charges}{$name}-$weight*$result->{hits}{$name})>0.00000001;
+  }
+  if ($invalid) {
+    $reason='invalid-runtime';$result->{$_}={} for qw(counts weights hits charges);
+  }
+  if (defined($reason)) {$result->{complete}=JSON::PP::false;$result->{reason}=$reason;}
+  return $result;
 }
 
 sub parsed_metadata {
@@ -117,13 +193,24 @@ sub subjects {
   }
   my @domains = sort keys %domains;
   if (@domains > 20) { $reason //= 'discovery-limit'; $#domains = 19; }
-  return JSON::PP->new->canonical->ascii->encode({
+  my $result={
     schema=>1, revision=>$conf->{clamshield_rbl_revision} // '',
     producer_sha256=>$producer_sha256,
     zones_sha256=>sha256_hex(join("\n", sort keys %$zones)."\n"),
     delegated=>$proven ? JSON::PP::true : JSON::PP::false,
     complete=>defined($reason) ? JSON::PP::false : JSON::PP::true,
     reason=>$reason, domains=>\@domains,
-  });
+  };
+  my $meta=replay($pms);
+  if (defined($meta)) {$result->{schema}=2;$result->{meta}=$meta;}
+  my $encoded=JSON::PP->new->canonical->ascii->encode($result);
+  if (length($encoded)>8000 && defined($meta)) {
+    # Stay inside the existing native transport bound. Never truncate counts
+    # and pretend missing fields were negative; preserve a fixed failure state.
+    $meta->{$_}={} for qw(counts weights hits charges);
+    $meta->{complete}=JSON::PP::false;$meta->{reason}='evidence-limit';
+    $encoded=JSON::PP->new->canonical->ascii->encode($result);
+  }
+  return $encoded;
 }
 1;

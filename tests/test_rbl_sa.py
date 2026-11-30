@@ -5,6 +5,13 @@ from clamshield.rbl_sa import ZONES, checked, render, verify
 
 
 class DelegationTests(unittest.TestCase):
+    def test_replay_request_requires_a_producer_revision_and_only_renders_bounded_rule_names(self):
+        replay=[dict(sha256='b'*64,inputs=['HEADER'],rules=['MIXED'])]
+        with self.assertRaises(ClamShieldError):render({},replay=replay)
+        value=render({},revision='a'*64,plugin='/etc/spamassassin/clamshield-rbl.pm',replay=replay)
+        self.assertIn('clamshield_rbl_meta_input HEADER\n',value)
+        self.assertIn('clamshield_rbl_meta_plan '+'b'*64+'\n',value)
+
     def test_subject_producer_binding_is_explicit_and_cannot_inject_configuration(self):
         text=render({},revision='a'*64,plugin='/etc/spamassassin/clamshield-rbl-subjects.pm')
         self.assertIn('clamshield_rbl_revision '+'a'*64,text)

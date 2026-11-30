@@ -14,9 +14,9 @@ ZONES_SHA256 = hashlib.sha256(('\n'.join(ZONES) + '\n').encode('ascii')).hexdige
 
 
 def validate(value, *, revision=None, producer_sha256=None, require_delegation=False):
-    if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'producer_sha256',
+    if (not isinstance(value, dict) or set(value)-{'meta'} != {'schema', 'revision', 'producer_sha256',
             'zones_sha256', 'delegated', 'complete', 'reason', 'domains'} or
-            type(value['schema']) is not int or value['schema'] != 1 or
+            type(value['schema']) is not int or value['schema'] != (2 if 'meta' in value else 1) or
             type(value['delegated']) is not bool or type(value['complete']) is not bool):
         raise ClamShieldError('Invalid RBL URI discovery')
     for key in ('revision', 'producer_sha256', 'zones_sha256'):
@@ -34,6 +34,11 @@ def validate(value, *, revision=None, producer_sha256=None, require_delegation=F
         raise ClamShieldError('Invalid RBL URI discovery status')
     if not value['delegated'] and value['reason'] != 'delegation-unverified':
         raise ClamShieldError('Invalid RBL URI delegation status')
+    if 'meta' in value:
+        from .rbl_meta_evidence import validate as validate_meta
+        validate_meta(value['meta'])
+        if value['meta']['reason']=='engine-incomplete' and value['complete']:
+            raise ClamShieldError('Incomplete RBL engine evidence cannot prove complete discovery')
     subjects = value['domains']
     if (not isinstance(subjects, list) or len(subjects) > DOMAIN_LIMIT or
             any(domain(subject) != subject for subject in subjects) or subjects != sorted(set(subjects))):

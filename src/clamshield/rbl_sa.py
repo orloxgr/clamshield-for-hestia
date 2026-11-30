@@ -38,7 +38,7 @@ def checked(restrictions):
     return result
 
 
-def render(restrictions, *, revision=None, plugin=None):
+def render(restrictions, *, revision=None, plugin=None, replay=None):
     """Override also tighter existing allows, without clearing unrelated policy.
 
     More-specific matches win in SpamAssassin. Denying only parent zones could
@@ -49,15 +49,18 @@ def render(restrictions, *, revision=None, plugin=None):
     current = checked(restrictions)
     zones = set(ZONES) | {zone for zone in current if _inside(zone)}
     text = MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(zones))
-    if revision is None and plugin is None:
+    if revision is None and plugin is None and replay is None:
         return text
     if (not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision) or
             not isinstance(plugin, str) or not re.fullmatch(r'/[A-Za-z0-9_./-]+', plugin) or
             '..' in PurePosixPath(plugin).parts):
         raise ClamShieldError('Invalid RBL URI integration binding')
+    from .rbl_meta_evidence import render as render_replay
+    metadata=render_replay(replay) if replay is not None else ''
     return (text + 'loadplugin ClamShield::RblSubjects ' + plugin + '\n'
             'clamshield_rbl_revision ' + revision + '\n' +
             ''.join('clamshield_rbl_managed_zone ' + zone + '\n' for zone in ZONES) +
+            metadata+
             'report CLAMSHIELD-RBL/1 _CLAMSHIELDRBLSUBJECTS_\n' +
             'header CLAMSHIELD_RBL_READY_' + revision[:16] + " eval:check_clamshield_rbl('" + revision + "')\n" +
             'score CLAMSHIELD_RBL_READY_' + revision[:16] + ' 0.001\n')

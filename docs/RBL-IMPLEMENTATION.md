@@ -28,7 +28,7 @@ On 2026-11-30 the implementation adds core components and native transition hook
 The RBL evaluator now has an internal transition controller, applied-runtime
 reader and per-message broker integration, described in the dated records below.
 The Settings/RBLs surface and administrator draft/save/access/legacy operations
-are implemented. Public Apply/migration reconciliation, verified per-message meta replay,
+are implemented. Public Apply and full native/legacy migration reconciliation,
 per-list current mail observations and lifecycle integration remain unfinished.
 Updating this intermediate commit does not activate the new RBL chain.
 Do not describe it as installed first-match protection. No production SMTP result,
@@ -607,3 +607,57 @@ filter presentation. This is not installed native-Hestia UI acceptance. Temporar
 tabs/fixture servers were closed; no shared service/configuration or live server
 was changed. Full remaining activation, health, lifecycle and installed acceptance
 scope remains required.
+
+## Message-bound meta evidence and policy integration — 2026-11-30
+
+The owned producer can now emit optional schema2 URI envelopes with a bounded
+replay record. Schema1 remains readable. The existing CLAMSHIELD-RBL/1 terminal
+transport marker and8192-byte native bridge bound remain unchanged. Requests
+contain only frozen plan hashes and rule identifiers. The producer records the
+actual score set, engine total, ready hit counts, meta weights, hit events and
+charged points through the existing check/hit hooks; it never starts DNS while
+reporting. Internal __ rules have zero charged points. An unexecuted input is
+null rather than a miss. A meta present only in the other service's configuration
+is explicitly unavailable in this scope; it cannot satisfy that other scope's
+binding. Oversized evidence becomes a fixed evidence-limit record rather than
+truncated negative counts. No message text, URLs or query/key labels are exported.
+
+Replay plans now round-trip through strict canonical validation. Uniform provider
+predicates use compact category bindings instead of expanding DNSWL's reply table.
+Corrections freeze the actual plan/evidence and can be checked without today's
+settings. Original engine reports remain intact; an effective content score and
+separate correction explain the final score. Prepare generates both engine plans
+and one shared request; applied receipts bind their individual hashes to the
+runtime proof. Verification requires both daemons' exact requested input/rule sets,
+weights and original scores. Native content keeps its existing tenth-point metric.
+Draft Saves do not replace a verified message's frozen engine plan.
+
+The message broker verifies each applicable producer before issuing RBL queries,
+then computes corrections once against the shared root result. Recipient policy
+adds the correction and root contribution once. Missing plans, mismatched scores
+or malformed evidence cannot use an unbound spam score. An unavailable system
+resolver produces failed coverage with no network traffic, so !LIST rules are
+still corrected on that path. Confirmed independent AV/YARA findings remain
+available. Invalid SA metadata now excludes only that channel rather than hiding
+independent malware/spam signatures; any remaining confirmed signature contribution
+is shown accurately and follows the user's selected policy.
+
+Final guarded current-source subset:366 tests, zero skips, Python3.14.4. Five
+actual isolated SpamAssassin controls exercise normal evidence, unexecuted inputs,
+other-engine-only metas, oversized evidence and changed weights. Normal replay
+changes content4.101->2.301; the root PSBL contribution remains2.7 with one query.
+At an explicit5.5 threshold, combined6.801 becomes5.001 and delivery replaces Junk.
+The original report is byte-equivalent before/after policy evaluation. Oversized
+evidence and a changed weight cannot be replayed. Both owned and native report
+parsers accept the bound schema2 record, and actual Exim private-queue transport
+forwards it exactly while rejecting duplicate/footer records. Packet-suppression,
+MIME/DBL maximum, PHP lint/render and existing authorization checks remain green.
+Service/probe observations in applied-receipt tests are injected; this is not an
+installed Apply/SMTP acceptance result.
+
+Public activation remains unavailable and the temporary native/mixed migration
+guard is retained until complete reconciliation. Native filtered SMTP rejection,
+URI-to-IP/TXT legacy predicates, key adoption, public reviewed Apply/Restore,
+current mail health, lifecycle/default/recovery wiring and installed SMTP/native
+UI/update/uninstall acceptance remain required. No shared service/configuration,
+package, real message, provider credential or live server was changed.

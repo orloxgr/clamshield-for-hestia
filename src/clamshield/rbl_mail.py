@@ -8,12 +8,17 @@ import subprocess
 import time
 
 from .errors import ClamShieldError,EngineError
-from .rbl_dns import DnsError,Resolver
+from .rbl_dns import Answer,DnsError,Resolver
 from .rbl_runtime import RblRuntime
 from .rbl_subjects import decode,parse,validate
 
-ERRORS=frozenset({'runtime-unverified','native-session-unbound','subjects-unverified','evaluation-unavailable','deadline'})
+ERRORS=frozenset({'runtime-unverified','native-session-unbound','subjects-unverified','meta-unverified','evaluation-unavailable','deadline'})
 FAILURES=(ClamShieldError,DnsError,OSError,ValueError,subprocess.SubprocessError)
+
+
+class UnavailableResolver:
+    sent_queries=0
+    def lookup(self,_name,*,deadline):return Answer('failed',reason='resolver-unavailable')
 
 
 class MessageRbl:
@@ -68,7 +73,7 @@ class MessageRbl:
                 reason='deadline';raise EngineError('RBL stage time budget is exhausted')
             applied=self.runtime.load(self.request,deadline=limit)
             revision=applied.snapshot.revision;producer=applied.producer_sha256
-            reason='subjects-unverified';subjects=None;source=None
+            reason='subjects-unverified';subjects=None;source=None;owned_subjects=None;native_subjects=None
             # Even when only the owned score is needed, an earlier native scan
             # must prove it suppressed managed queries in this same message.
             if self.request.native_spam_score is not None:
@@ -76,9 +81,11 @@ class MessageRbl:
                 if not payload:
                     reason='native-session-unbound';raise EngineError('Unbound early native scan')
                 subjects=decode(payload,revision=revision,producer_sha256=producer)
+                reason='meta-unverified';applied.prove_inputs('native',subjects,self.request.native_spam_score)
                 source='native-spamd';self.early_verified=True
             if scan.get('spam_score') is not None:
-                subjects=validate(owned,revision=revision,producer_sha256=producer,require_delegation=True)
+                reason='subjects-unverified';subjects=validate(owned,revision=revision,producer_sha256=producer,require_delegation=True)
+                reason='meta-unverified';applied.prove_inputs('owned',subjects,scan['spam_score']);owned_subjects=subjects
                 source='owned-spamd'
             if native is not None:
                 if not native.get('complete'):raise EngineError('Native spam check did not complete')
@@ -86,25 +93,36 @@ class MessageRbl:
                     native_subjects=decode(native['_rbl_payload'],revision=revision,producer_sha256=producer)
                 else:
                     native_subjects=parse(native.get('report'),revision=revision,producer_sha256=producer)
+                reason='meta-unverified';applied.prove_inputs('native',native_subjects,native['score'])
                 native['rbl_subjects']=native_subjects
                 if subjects is None:subjects=native_subjects;source='native-spamd'
             if subjects is None:raise EngineError('No verified MIME subjects are available')
             reason='evaluation-unavailable'
             try:
-                report=applied.check(self.request,subjects,resolver=Resolver.system(timeout=.5,maximum_queries=24),deadline=limit)
+                resolver=Resolver.system(timeout=.5,maximum_queries=24)
             except FAILURES:
-                # Delegation and content are verified. An unavailable resolver
-                # contributes no RBL score without erasing this content result.
+                # Emit actual unavailable coverage without network requests.
+                # Dependent !LIST rules still need correction on this path.
+                resolver=UnavailableResolver()
                 scan['complete']=False;scan.setdefault('errors',[]).append('RblUnavailable')
                 scan['rbl_error']=dict(reason=reason,revision=revision)
-                if native is not None:
-                    native.update(complete=False);native.pop('_rbl_payload',None)
-                return
+            report=applied.check(self.request,subjects,resolver=resolver,deadline=limit)
+            reason='meta-unverified'
+            if owned_subjects is not None:
+                correction=applied.correction('owned',report,owned_subjects,scan['spam_score'])
+                if correction is not None:scan['rbl_meta']=correction
             scan['rbl_report']=report;scan['rbl_subject_source']=source
             if native is not None:
                 native['content_score']=native['score'];native['score']+=report['score']
+                correction=applied.correction('native',report,native_subjects,native['content_score'])
+                if correction is not None:
+                    native['rbl_meta']=correction
+                    native['score']=int((correction['corrected_score']+.001)*10)/10+report['score']
+                    native['complete']=native['complete'] and correction['complete']
                 native['rbl']=deepcopy(report);native['rbl_subject_source']=source
                 native['complete']=native['complete'] and report['complete']
                 native.pop('_rbl_payload',None)
         except FAILURES:
+            self.early_verified=False
+            scan.pop('rbl_meta',None);scan.pop('rbl_report',None)
             self.discard(scan,native,reason,getattr(self.request,'native_rbl_revision',''))

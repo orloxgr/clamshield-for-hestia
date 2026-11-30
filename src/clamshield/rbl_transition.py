@@ -27,6 +27,7 @@ from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime
 from .rbl_sa import render,verify
 from .rbl_settings import RblSettings,public
 from .rbl_access import RblAccess
+from .rbl_meta_replay import Replay
 from . import native_acl_runtime as acl
 
 FILENAME='rbl-transition.json'
@@ -295,8 +296,10 @@ class RblTransition:
         raw_owned=inspect('owned',path=SpamAssassinControls(self.settings).active)
         preview,zones,digest=self.runtime.native_lists()
         if preview['review_required']:raise Conflict('Native DNSBL expressions require review before delegation')
+        replay={scope:Replay(raw) for scope,raw in (('native',raw_native),('owned',raw_owned))}
+        requests={plan.digest:plan.request for plan in replay.values()}
         content=render({**raw_native['dns_query_blocked'],**raw_owned['dns_query_blocked']},
-                       revision=expected_revision,plugin=str(self.plugin))
+                       revision=expected_revision,plugin=str(self.plugin),replay=list(requests.values()))
         candidate=acl.candidate(rbl_zones=list(zones),rbl_revision=expected_revision)
         if len(content.encode())>65536 or len(candidate['content'].encode())>8*1024**2:
             raise EngineError('RBL candidate exceeds its activation limit')
@@ -304,7 +307,8 @@ class RblTransition:
         if stamp!=self.source_stamp() or digest!=stamp['native_lists']:raise Conflict('RBL source configuration changed during preparation')
         if sha(candidate['native_path'])!=candidate['native_sha256']:raise Conflict('Native source changed during RBL policy validation')
         stamp['source']=candidate['native_sha256']
-        return dict(revision=expected_revision,zones=list(zones),stamp=stamp,delegation_sha256=hashlib.sha256(content.encode()).hexdigest()),content,candidate['content'],inventory
+        return dict(revision=expected_revision,zones=list(zones),stamp=stamp,delegation_sha256=hashlib.sha256(content.encode()).hexdigest(),
+            replay={scope:plan.plan for scope,plan in replay.items()}),content,candidate['content'],inventory
 
     def prepare(self,*,expected_revision):
         with self.locked():
@@ -381,7 +385,7 @@ class RblTransition:
                     raise Conflict('Native configuration changed before RBL policy publication')
                 self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
                 self.reload_exim(value,services['exim']);self.phase(value,'verifying')
-                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'])
+                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'))
                 value.update(state='active',phase='complete');value.pop('token',None);self.save(value)
                 return applied
             except Exception as exc:self.failed(value,exc);raise

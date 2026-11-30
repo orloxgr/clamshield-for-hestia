@@ -4,16 +4,72 @@ import time
 import unittest
 from unittest.mock import Mock,patch
 
-from clamshield.errors import EngineError
+from clamshield.errors import ClamShieldError,EngineError
 from clamshield.rbl_mail import MessageRbl
 from clamshield.rbl_runtime import Applied
 from clamshield.rbl_decision import Snapshot
 from test_rbl import DnsFixture,reply
 from test_rbl_decision import policy,request,REVISION
 from test_rbl_subjects import evidence
+from clamshield.rbl_meta_replay import Replay
+from test_rbl_inventory import catalog,rule
 
 
 class MessageRblTests(unittest.TestCase):
+    def test_meta_existing_only_in_other_engine_is_unknown_and_cannot_bind_wrong_scope(self):
+        subjects=self.meta_fixture();current=self.runtime.load.return_value
+        other=Replay(catalog(rule('SC',rbl=['check_rbl',['s','bl.spamcop.net']]),
+            rule('OTHER',[0,1,0,1],meta='SC',dependencies=['SC'])))
+        meta=subjects['meta'];meta.update(plans=sorted([current.native_replay.digest,other.digest]),complete=False,reason='unavailable-rule')
+        meta['weights']['OTHER']=None;meta['hits']['OTHER']=0;meta['charges']['OTHER']=0
+        applied=Applied(current.snapshot,'b'*64,native_replay=current.native_replay,owned_replay=other)
+        self.assertEqual(current.native_replay.digest,applied.prove_inputs('native',subjects,6.7).digest)
+        with self.assertRaises(ClamShieldError):applied.prove_inputs('owned',subjects,6.7)
+
+    def meta_fixture(self,*,dnswl=False):
+        name,zone=('WL','list.dnswl.org') if dnswl else ('SC','bl.spamcop.net')
+        plan=Replay(catalog(rule(name,rbl=['check_rbl',['fixture',zone]]),
+            rule('ABSENT',[0,6,0,6],meta='HEADER && !'+name,dependencies=['HEADER',name])))
+        metadata=dict(schema=1,plans=[plan.digest],score_set=1,complete=True,reason=None,engine_score=6.7,
+            counts={'HEADER':1},weights={'ABSENT':6},hits={'ABSENT':1},charges={'ABSENT':6})
+        subjects=evidence(schema=2,revision=REVISION,domains=[],meta=metadata)
+        self.runtime.load.return_value=Applied(Snapshot(policy('dnswl') if dnswl else policy('psbl','spamcop'),{},REVISION),
+            'b'*64,native_replay=plan,owned_replay=plan)
+        self.scan.update(spam_score=6.7,spam_report={'rbl_subjects':subjects})
+        return subjects
+
+    def test_owned_and_native_replay_share_one_root_query_and_preserve_original_scores(self):
+        subjects=self.meta_fixture();self.request.native_spam_score=6.7
+        self.request.native_rbl_subjects=json.dumps(subjects)
+        message=self.message();native=message.native(Mock(),threshold={},deadline=time.monotonic()+1)
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+                patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
+            message.finish(self.scan,native)
+        self.assertEqual(1,len(dns.events));self.assertEqual(6.7,self.scan['spam_score'])
+        self.assertEqual(-6,self.scan['rbl_meta']['adjustment']);self.assertFalse(self.scan['rbl_meta']['complete'])
+        self.assertAlmostEqual(3.4,native['score']);self.assertEqual(6.7,native['content_score'])
+        self.assertEqual(self.scan['rbl_meta'],native['rbl_meta']);self.assertFalse(native['complete'])
+
+    def test_unavailable_system_resolver_corrects_negated_rules_without_network_or_av_loss(self):
+        self.meta_fixture(dnswl=True);self.scan['detections']=[{'engine':'yara','signature':'Inert','category':'malware'}]
+        with patch('clamshield.rbl_mail.Resolver.system',side_effect=OSError('private keyed query')):
+            self.message().finish(self.scan,None)
+        self.assertEqual(6.7,self.scan['spam_score']);self.assertEqual(-6,self.scan['rbl_meta']['adjustment'])
+        self.assertEqual(0,self.scan['rbl_report']['score']);self.assertFalse(self.scan['rbl_report']['complete'])
+        self.assertEqual(1,len(self.scan['detections']));self.assertNotIn('private',str(self.scan))
+        self.assertFalse(self.scan['rbl_report']['checks'][0]['observations'][0]['queried'])
+
+    def test_unbound_plan_or_wrong_engine_score_issues_no_queries_and_keeps_av(self):
+        for missing in (False,True):
+            with self.subTest(missing=missing):
+                self.meta_fixture();self.scan['detections']=[{'engine':'clamav','signature':'Inert','category':'malware'}]
+                if missing:self.runtime.load.return_value=Applied(Snapshot(policy('psbl'),{},REVISION),'b'*64)
+                else:self.scan['spam_score']=7.7
+                with patch('clamshield.rbl_mail.Resolver.system') as resolver:
+                    self.message().finish(self.scan,None);resolver.assert_not_called()
+                self.assertIsNone(self.scan['spam_score']);self.assertEqual(1,len(self.scan['detections']))
+                self.assertEqual('meta-unverified',self.scan['rbl_error']['reason'])
+
     def setUp(self):
         self.request=request(native_spam_score=None,native_rbl_subjects='',fd=99)
         self.subjects=evidence(revision=REVISION,domains=[])
