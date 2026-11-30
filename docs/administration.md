@@ -96,7 +96,7 @@ The signatures parent also holds the current generation and provenance catalog.
 If it is accidentally removed, **Updates → Signature providers → Update enabled
 providers** rebuilds the generation using retained configuration and verified
 downloads, fetching missing selected provider data when its interval/cooldown
-permits. **Validate and activate cached data** performs the rebuild without
+permits. **Revalidate and activate cached signatures** performs the rebuild without
 downloads when all required data is already available. No reinstall or old
 generation is required. The native ClamAV is started if it is stopped, and
 activation is confirmed with the new generation's canary before success.

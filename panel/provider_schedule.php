@@ -26,4 +26,4 @@ $cs_provider_time=static fn($value)=>is_numeric($value)&&$value>0?gmdate('Y-m-d 
 <td><button class="button" type="button" data-action="signatures-update" data-provider="<?=$name?>" <?=!$enabled||$schedule['next_allowed']>time()?'disabled':''?>>Update now</button><?php if($name!=='official'): ?><a href="#settings/provider-settings" data-tab="provider-settings" data-focus-provider="<?=$name?>">Provider settings</a><?php endif ?></td></tr>
 <?php endforeach ?>
 </tbody></table></div>
-<p>These times show the earliest permitted check; queued tasks and downloads may finish later. Validate and activate cached data does not download signatures.</p>
+<p>These times show the earliest permitted check; queued tasks and downloads may finish later. Revalidate and activate cached signatures does not download signatures.</p>
