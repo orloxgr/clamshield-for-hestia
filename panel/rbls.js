@@ -118,10 +118,12 @@
    for(const [id,entry] of Object.entries(item.lists))if(entry.review_required)paragraph(target,
     (state.catalog.find(row=>row.id===id)?.label||id)+': missing '+entry.missing.join(', ')+'; ambiguous '+entry.ambiguous.join(', '));
   }
+  paragraph(target,'Native SMTP rejection conditions apply only to recipients using native handling. Managed recipients follow their saved email policy and the shared RBL score.');
   for(const entry of inventory.exim?.entries||[])if(entry.id){
    const label=state.catalog.find(row=>row.id===entry.id)?.label||entry.id;
    const compact=entry.condition&&entry.condition.codes.length>8;
    paragraph(target,'Native Exim SMTP rejection list: '+label+(entry.condition?' · '+entry.condition.operator+' '+(compact?entry.condition.codes.length+' reply codes':entry.condition.codes.join(', ')):entry.filtered?' · return-code filter needs review':' · all valid listing replies')+(entry.review_required?' · requires review':''));
+   if(entry.categories)paragraph(target,'Dataset categories: '+entry.categories.join(', '));
    if(compact){
     const filter=node('details');filter.append(node('summary','Show return-code filter',{className:'button'}),node('pre',entry.condition.operator+' '+entry.condition.codes.join(', '),{className:'cs-rbl-expression'}));target.append(filter);
    }

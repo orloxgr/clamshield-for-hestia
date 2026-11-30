@@ -72,7 +72,7 @@ class MailBrokerTests(unittest.TestCase):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,malware_action='quarantine'))
         self.policies.save(self.native.authorize('admin','bob'),'bob.test','',dict(enabled=True,malware_action='reject'))
 
-    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False,rbl_revision=None,rbl_subjects=None):
+    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False,rbl_revision=None,rbl_subjects=None,rbl_eligibility=None):
         broker=broker or self.broker();client,server=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         native_fields={} if native_score is None else dict(native_spam_score=native_score)
         if native_dnsbl is not None:native_fields.update(native_dnsbl_zone=native_dnsbl[0],native_dnsbl_value=native_dnsbl[1])
@@ -81,6 +81,7 @@ class MailBrokerTests(unittest.TestCase):
         if custody_supported:native_fields['native_custody_supported']=True
         if rbl_revision is not None:native_fields['native_rbl_revision']=rbl_revision
         if rbl_subjects is not None:native_fields['native_rbl_subjects']=rbl_subjects
+        if rbl_eligibility is not None:native_fields['native_rbl_eligibility']=rbl_eligibility
         packet=bridge.envelope(message_id=self.request.message_id,sender=self.request.sender,
                                recipients=list(self.request.recipients),protocol=protocol,flags=self.request.flags,
                                remote_ip=self.request.remote_ip,authenticated_id=self.request.authenticated_id,**native_fields)
@@ -172,6 +173,85 @@ class MailBrokerTests(unittest.TestCase):
             row=self.policies.decisions(context)['decisions'][0]
             self.assertAlmostEqual(5.7,row['detail']['spam_score'])
             self.assertEqual(2.7,row['detail']['rbl']['score'])
+
+    def native_rbl_fixture(self):
+        from clamshield.rbl_runtime import Applied
+        from clamshield.rbl_decision import Snapshot
+        from clamshield.rbl_native import NativePolicy
+        from clamshield.rbl_inventory import exim_lists
+        from test_rbl_decision import policy,REVISION
+        from test_rbl_subjects import evidence
+        self.request=replace(self.request,remote_ip='8.8.8.8')
+        subjects=evidence(revision=REVISION,domains=[])
+        self.report.update(spam_report=dict(rbl_subjects=subjects))
+        return Applied(Snapshot(policy('psbl'),{},REVISION),'b'*64,
+            native_policy=NativePolicy.from_inventory(exim_lists('psbl.surriel.com')[0])),REVISION,subjects
+
+    def test_shared_native_reject_cannot_cancel_another_owners_selected_delivery(self):
+        from test_rbl import DnsFixture,reply
+        applied,revision,_subjects=self.native_rbl_fixture()
+        self.policies.save(self.native.authorize('admin','alice'),'alice.test','',{'enabled':True})
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+              patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied),
+              patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
+            self.assertEqual((3,'custody'),self.exchange(rbl_revision=revision,rbl_eligibility='1:1'))
+            self.assertEqual(1,len(dns.events))
+        own=self.policies.decisions(self.alice)['decisions'][0]['detail']
+        other=self.policies.decisions(self.bob)['decisions'][0]['detail']
+        self.assertEqual('deliver',own['policy_action']);self.assertEqual(2.7,own['spam_score'])
+        self.assertEqual('reject',other['policy_action']);self.assertEqual('quarantine',other['action'])
+        self.assertEqual('native-dnsbl',other['classification']);self.assertEqual(0,other['native_rbl_policy']['score_contribution'])
+        self.assertEqual(1,other['native_rbl_policy']['matched']);self.assertEqual(2.7,other['rbl']['score'])
+
+    def test_native_ip_only_path_needs_no_disabled_content_scan_and_preserves_whitelist(self):
+        from test_rbl import DnsFixture,reply
+        applied,revision,_subjects=self.native_rbl_fixture()
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+              patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied),
+              patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
+            self.assertEqual((1,'reject'),self.exchange(rbl_revision=revision,rbl_eligibility='1:1'))
+            self.assertEqual(0,self.scans);self.assertEqual(1,len(dns.events))
+            self.request=replace(self.request,message_id='native-whitelisted')
+            broker=self.broker();original_plan=broker.plan;observed=[]
+            def capture_plan(request):
+                result=original_plan(request);observed.append(result);return result
+            with patch.object(broker,'plan',side_effect=capture_plan):
+                self.assertEqual((0,'unmanaged'),self.exchange(broker,rbl_revision=revision,rbl_eligibility='2:2'))
+            self.assertEqual(0,self.scans);self.assertEqual(2,len(dns.events))
+        for context in (self.alice,self.bob):
+            self.assertEqual([],self.custody.list(context)['messages'])
+        for item in observed[0]['items']:
+            detail=item['decision']
+            self.assertEqual('deliver',detail['action']);self.assertIsNone(detail['native_rbl_policy']['matched'])
+            self.assertEqual('native-ip-only',detail['rbl_subject_source'])
+            self.assertFalse(detail['rbl']['context']['domains_complete'])
+
+    def test_per_recipient_native_whitelist_keeps_exempt_recipient_in_native_delivery(self):
+        from test_rbl import DnsFixture,reply
+        applied,revision,_subjects=self.native_rbl_fixture()
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+              patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied),
+              patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
+            self.assertEqual((4,'custody'),self.exchange(rbl_revision=revision,rbl_eligibility='1:2'))
+            self.assertEqual(1,len(dns.events))
+        self.assertEqual('quarantine',self.custody.list(self.alice)['messages'][0]['action'])
+        self.assertEqual([],self.custody.list(self.bob)['messages'])
+        detail=self.policies.decisions(self.alice)['decisions'][0]['detail']
+        self.assertEqual('eligible',detail['native_rbl_policy']['eligibility']);self.assertEqual('reject',detail['policy_action'])
+
+    def test_unbound_native_eligibility_cannot_become_clean_after_native_spam_check(self):
+        from test_rbl import DnsFixture,reply
+        applied,revision,subjects=self.native_rbl_fixture()
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+              patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied),
+              patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()),
+              patch('clamshield.native_rejection.NativeRejection.delegated',return_value={('bob',self.ids['bob'],'bob.test')}),
+              patch('clamshield.native_spam.rejection_threshold',return_value={'required_score':10,'source':'fixture'})):
+            self.assertEqual((5,'native-fallback'),self.exchange(rbl_revision=revision,rbl_subjects=json.dumps(subjects),
+                native_score='0',rbl_eligibility='0:0'))
+        detail=self.policies.decisions(self.bob)['decisions'][0]['detail']
+        self.assertEqual('incomplete',detail['classification']);self.assertFalse(detail['scan_complete'])
+        self.assertIsNone(detail['native_rbl_policy']['matched']);self.assertFalse(detail['native_rbl_policy']['complete'])
 
     def test_local_message_still_uses_selected_quarantine_or_tag(self):
         self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')

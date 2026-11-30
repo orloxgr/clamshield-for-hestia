@@ -142,7 +142,20 @@ class MailBroker:
                                          deadline=self.hestia.deadline or time.monotonic()+20)
             except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):
                 native_result=dict(complete=False,source='native-spamd-unavailable')
-        rbl.finish(scan,native_result)
+        rbl.finish(scan,native_result,allow_ip_only=not managed and not any(native_av) and not any(native_spam))
+        native_rbl_results={};native_rbl_error=False
+        if 'rbl_native' in scan:
+            from .rbl_native import validate_result
+            try:
+                states=request.native_rbl_eligibility or ('unknown',)*len(request.recipients)
+                if not isinstance(scan['rbl_native'],dict) or set(scan['rbl_native'])!=set(states):
+                    raise ClamShieldError('Native RBL results do not match the envelope')
+                for state,result in scan['rbl_native'].items():
+                    if not isinstance(result,dict) or result.get('eligibility')!=state:raise ClamShieldError('Native RBL result has the wrong recipient scope')
+                    native_rbl_results[state]=validate_result(result,scan.get('rbl_report'))
+            except ClamShieldError:
+                native_rbl_results={}
+                native_rbl_error=True;scan['complete']=False;scan.setdefault('errors',[]).append('NativeRblUnavailable')
         current=inventory(self.hestia);items=[]
         for index,recipient in enumerate(request.recipients):
             target=resolve(current,recipient)
@@ -152,11 +165,21 @@ class MailBroker:
             if context['identity']!=target['identity']:raise AccessDenied('Native mail owner changed')
             context=dict(context,actor='clamshield-mail')
             policy=self.policies.get(context,target['domain'],target['mailbox'])['effective']
+            eligibility=request.native_rbl_eligibility[index] if request.native_rbl_eligibility else 'unknown'
+            native_rbl=native_rbl_results.get(eligibility)
             decision=evaluate(policy,scan,sender=request.sender,sha256=sha256,
                               native_dnsbl=(request.native_dnsbl_zone,request.native_dnsbl_value))
             from .native_mime_context import observe as mime_observation
             mime=mime_observation(request.native_mime_blocked)
             if mime is not None:decision['native_mime']=mime
+            if native_rbl is not None:
+                decision['native_rbl_policy']=native_rbl
+                # Unmanaged policy evaluation does not otherwise need an SA
+                # score, but its native condition must keep the frozen proof.
+                decision.setdefault('rbl',scan['rbl_report'])
+                if scan.get('rbl_subject_source')=='native-ip-only':decision['rbl_subject_source']='native-ip-only'
+            if native_rbl_error:decision['native_rbl_error']='unverified-native-policy'
+            native_rbl_uncertain=native_rbl_error or bool(native_rbl and not native_rbl['complete'] and native_rbl['matched'] is None)
             if request.native_spam_score is not None and (not rbl.required or rbl.early_verified):
                 decision['native_spamassassin']={'score':request.native_spam_score,'source':'native-exim-acl'}
             if not policy['enabled'] and native_av[index]:
@@ -171,11 +194,11 @@ class MailBroker:
                     scan_complete=scan.get('complete') is True,detections=retained)
             if not policy['enabled'] and decision['action']!='reject':
                 from .native_dnsbl_context import verified_policy_match
-                if verified_policy_match(decision.get('native_dnsbl')):
+                if verified_policy_match(decision.get('native_dnsbl')) or native_rbl and native_rbl['matched'] is not None:
                     decision.update(action='reject',classification='native-dnsbl')
                 elif mime is not None:
                     decision.update(action='reject',classification='native-mime')
-                elif decision.get('native_dnsbl') is not None:
+                elif decision.get('native_dnsbl') is not None or native_rbl_uncertain:
                     decision.update(action='deliver',classification='incomplete',scan_complete=False)
                 if scan.get('rbl_error') and decision['action']!='reject':
                     decision.update(action='deliver',classification='incomplete',scan_complete=False)
@@ -184,7 +207,7 @@ class MailBroker:
                 if native_result['complete']:
                     if native_result['score']>native_result['threshold']['required_score']:
                         if decision['action']!='reject':decision.update(action='reject',classification='native-spam')
-                    elif not native_av[index] and decision['action']!='reject' and decision.get('native_dnsbl') is None:
+                    elif not native_av[index] and decision['action']!='reject' and decision.get('native_dnsbl') is None and not native_rbl_uncertain:
                         decision.update(action='deliver',classification='unmanaged',scan_complete=True)
                 elif decision['action']!='reject':decision.update(action='deliver',classification='incomplete',scan_complete=False)
             # Exim reports an accepted blackhole as exit1 for non-SMTP input.
@@ -226,7 +249,9 @@ class MailBroker:
             items,plan=result['items'],result['plan']
             phase='record'
             for item in items:
-                if item.get('managed') or item['decision'].get('classification') in ('native-malware','native-spam','native-mime','native-dnsbl'):
+                native_policy=item['decision'].get('native_rbl_policy')
+                uncertain_native=bool(item['decision'].get('native_rbl_error') or native_policy and not native_policy['complete'] and native_policy['matched'] is None)
+                if item.get('managed') or uncertain_native or item['decision'].get('classification') in ('native-malware','native-spam','native-mime','native-dnsbl'):
                     self.policies.record(item['context'],item['target'],request,result['sha256'],item['decision'])
             if plan['smtp']!='accept':
                 self.policies.outcome(request.message_id,plan['smtp'])

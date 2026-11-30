@@ -16,6 +16,8 @@ from clamshield.rbl_sa import ZONES
 from test_rbl import DnsFixture,reply
 from test_rbl_inventory import catalog,rule
 from clamshield.rbl_meta_replay import Replay
+from clamshield.rbl_native import NativePolicy
+from clamshield.rbl_inventory import exim_lists
 
 
 class FixtureRuntime(RblRuntime):
@@ -31,6 +33,19 @@ class FixtureRuntime(RblRuntime):
 
 @unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
 class RuntimeTests(unittest.TestCase):
+    def test_native_filter_snapshot_and_current_file_are_bound_to_the_applied_receipt(self):
+        preview,zones=exim_lists('zen.spamhaus.org!=127.255.255.252');native=NativePolicy.from_inventory(preview)
+        self.runtime.observed['files'][str(self.runtime.native_list)]='e'*64
+        with patch.object(self.runtime,'native_lists',return_value=(preview,list(zones),'e'*64)):
+            self.runtime.activate(expected_revision=self.saved['revision'],zones=list(zones),native_policy=native.plan)
+            applied=self.runtime.load(self.request(),deadline=time.monotonic()+2)
+            self.assertEqual(native.digest,applied.native_policy.digest)
+        original=(self.root/'rbl-applied.json').read_bytes()
+        changed=exim_lists('zen.spamhaus.org=127.0.0.3')[0]
+        with patch.object(self.runtime,'native_lists',return_value=(changed,list(zones),'e'*64)):
+            with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+            self.assertFalse(self.runtime.status()['verified'])
+        self.assertEqual(original,(self.root/'rbl-applied.json').read_bytes())
     def test_private_applied_receipt_freezes_distinct_engine_plans_and_rejects_changed_plan(self):
         native=Replay(catalog(rule('PSBL',rbl=['check_rbl',['p','psbl.surriel.com']]),
             rule('META',[0,1,0,1],meta='HEADER && PSBL',dependencies=['HEADER','PSBL'])))

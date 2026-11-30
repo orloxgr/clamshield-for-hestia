@@ -208,13 +208,16 @@ int local_scan(int body, uschar **return_text)
   const uschar *native_dnsbl_value = expand_string(US"$acl_m_clamshield_dnsbl_value");
   const uschar *native_mime_blocked = expand_string(US"$acl_m_clamshield_mime_blocked");
   const uschar *rbl_revision = expand_string(US"$acl_m_clamshield_rbl_revision");
+  /* Static expansion; untrusted addresses are data in $item, never code.
+   * Repeated/conflicting RCPT observations stay unknown for that address. */
+  const uschar *rbl_eligibility = expand_string(US"${map{$recipients_list}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_unknown}{0}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_eligible}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_exempt}{0}{1}}}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_exempt}{2}{0}}}}}}}}");
   int rbl_delegated = rbl_revision && *rbl_revision;
   /* Legacy ACLs keep exactly protocol 06. Delegation is a native ACL fact,
    * never an RFC822 header or sender-supplied assertion. */
   char rbl_subjects[CS_RBL_SUBJECTS_MAX + 1];
   rbl_subjects[0] = '\0';
   if (rbl_delegated) {
-    memcpy(request, "CSMAIL08", 8);
+    memcpy(request, "CSMAIL09", 8);
     native_rbl_subjects(expand_string(US"$spam_report"), rbl_subjects);
   }
   if (!authenticated ||
@@ -229,6 +232,7 @@ int local_scan(int body, uschar **return_text)
       append_string(request, &used, native_mime_blocked, 1)) goto done;
   if (rbl_delegated && append_string(request, &used, rbl_revision, 64)) goto done;
   if (rbl_delegated && append_string(request, &used, (const uschar *)rbl_subjects, CS_RBL_SUBJECTS_MAX)) goto done;
+  if (rbl_delegated && (!rbl_eligibility || append_string(request, &used, rbl_eligibility, 2048))) goto done;
   for (int i = 0; i < recipients_count; ++i)
     if (append_string(request, &used, recipients_list[i].address, 1024)) goto done;
   out = message_snapshot(body);

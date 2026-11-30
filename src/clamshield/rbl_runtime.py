@@ -24,6 +24,7 @@ from .rbl_sa import MARKER,verify
 from .rbl_settings import RblSettings,public,validate_record
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
+from .rbl_native import NativePolicy
 from .rbl_subjects import validate as validate_subjects
 
 CONFIG=Path('/etc/spamassassin/zz-clamshield-rbl.cf')
@@ -59,6 +60,7 @@ class Applied:
     producer_sha256: str
     native_replay: Replay | None = None
     owned_replay: Replay | None = None
+    native_policy: NativePolicy | None = None
 
     def check(self,request,discovery,*,resolver,deadline):
         return self.snapshot.check_discovered(request,discovery,
@@ -91,12 +93,13 @@ def zones_checked(zones):
 
 def receipt(value):
     if value is None:return None
-    if (not isinstance(value,dict) or set(value)-{'replay'}!={'owner','schema','state','record','revision','zones','proof','applied_at'} or
+    if (not isinstance(value,dict) or set(value)-{'replay','native_policy'}!={'owner','schema','state','record','revision','zones','proof','applied_at'} or
             value['owner']!='clamshield' or type(value['schema']) is not int or value['schema']!=1 or
             value['state'] not in ('active','review','restored') or
             type(value['applied_at']) not in (int,float) or not math.isfinite(value['applied_at']) or value['applied_at']<=0 or
             not isinstance(value['proof'],dict) or set(value['proof'])!=
-                {'native','owned','files','configuration','owned_policy'}|({'replay'} if 'replay' in value else set())):
+                {'native','owned','files','configuration','owned_policy'}|({'replay'} if 'replay' in value else set())|
+                ({'native_policy'} if 'native_policy' in value else set())):
         raise EngineError('Invalid applied RBL receipt')
     record=validate_record(value['record'])
     if value['revision']!=public(record)['revision']:raise EngineError('Applied RBL revision does not match its frozen settings')
@@ -105,6 +108,8 @@ def receipt(value):
         plans=replays(value['replay'])
         if plans is None or value['proof']['replay']!={scope:plan.digest for scope,plan in plans.items()}:
             raise EngineError('Frozen RBL plans do not match their runtime proof')
+    if 'native_policy' in value and value['proof']['native_policy']!=NativePolicy(value['native_policy']).digest:
+        raise EngineError('Frozen native RBL policy does not match its runtime proof')
     # The complete proof is compared to newly observed trusted runtime data.
     # Reject unexpected types/oversize data before traversing it or comparing.
     try:encoded=json.dumps(value['proof'],sort_keys=True,allow_nan=False)
@@ -121,9 +126,15 @@ class RblRuntime:
 
     def _read(self,directory):return receipt(self.store._read_json(directory,FILENAME))
 
-    def bound_capture(self,revision,zones,*,deadline,replay):
+    def bound_capture(self,revision,zones,*,deadline,replay,native_policy=None):
         proof=self._capture(revision,zones,deadline=deadline)
-        return dict(proof,replay={scope:plan.digest for scope,plan in replay.items()}) if replay is not None else proof
+        if replay is not None:proof=dict(proof,replay={scope:plan.digest for scope,plan in replay.items()})
+        if native_policy is not None:
+            preview,_zones,digest=self.native_lists()
+            if (NativePolicy.from_inventory(preview).plan!=native_policy.plan or proof['files'].get(str(self.native_list))!=digest):
+                raise EngineError('Native RBL conditions changed since review')
+            proof=dict(proof,native_policy=native_policy.digest)
+        return proof
 
     def native_lists(self):
         from .mail_adapter import trusted
@@ -231,31 +242,32 @@ class RblRuntime:
                     raise EngineError('Unexpected RBL replay producer without frozen engine plans')
         finally:os.close(fd)
 
-    def activate(self,*,expected_revision,zones,replay=None):
+    def activate(self,*,expected_revision,zones,replay=None,native_policy=None):
         """Attest already-prepared files/services, then atomically publish Apply.
 
         The transition controller supplies only reviewed native zones. No root
         lock is held during network probes; a concurrent Save/suspend aborts the
         final compare-and-swap. This method changes only the private receipt.
         """
-        zones=zones_checked(zones);plans=replays(replay)
+        zones=zones_checked(zones);plans=replays(replay);native_policy=NativePolicy(native_policy) if native_policy is not None else None
         with self.store.locked() as directory:
             record=self.store._read(directory);prior=self._read(directory)
             if record is None or public(record)['revision']!=expected_revision:
                 raise Conflict('RBL draft changed before activation')
         deadline=time.monotonic()+60
         RblAccess(self.settings).require(record)
-        before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans)
+        before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy)
         verify(inspect('native')['dns_query_blocked'])
         from .spamassassin import SpamAssassinControls
         verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
         self._probe(expected_revision,before,deadline=deadline,replay=plans)
-        if self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans)!=before:
+        if self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy)!=before:
             raise Conflict('RBL runtime changed during activation proof')
         RblAccess(self.settings).require(record)
         value=dict(owner='clamshield',schema=1,state='active',record=record,revision=expected_revision,
             zones=zones,proof=before,applied_at=time.time())
         if plans is not None:value['replay']={scope:plan.plan for scope,plan in plans.items()}
+        if native_policy is not None:value['native_policy']=native_policy.plan
         value=receipt(value)
         with self.store.locked() as directory:
             if self.store._read(directory)!=record or self._read(directory)!=prior:
@@ -299,7 +311,8 @@ class RblRuntime:
         if (value is None or value['state']!='active' or value['revision']!=getattr(request,'native_rbl_revision',None)):
             raise EngineError('No verified applied RBL snapshot matches the native transaction')
         plans=replays(value.get('replay'))
-        if self.bound_capture(value['revision'],value['zones'],deadline=deadline,replay=plans)!=value['proof']:
+        native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
+        if self.bound_capture(value['revision'],value['zones'],deadline=deadline,replay=plans,native_policy=native_policy)!=value['proof']:
             raise EngineError('Applied RBL runtime changed; explicit verification is required')
         with self.store.locked(blocking=False) as directory:
             if self._read(directory)!=value:raise Conflict('Applied RBL state changed during runtime verification')
@@ -307,7 +320,7 @@ class RblRuntime:
         return Applied(Snapshot(record['policy'],record['keys'],value['revision']),
                        value['proof']['files'][str(self.source)],
                        native_replay=plans['native'] if plans is not None else None,
-                       owned_replay=plans['owned'] if plans is not None else None)
+                       owned_replay=plans['owned'] if plans is not None else None,native_policy=native_policy)
 
     def status(self):
         with self.store.locked() as directory:value=self._read(directory)
@@ -315,7 +328,9 @@ class RblRuntime:
         verified=False
         if value['state']=='active':
             try:
-                verified=self.bound_capture(value['revision'],value['zones'],deadline=time.monotonic()+15,replay=replays(value.get('replay')))==value['proof']
+                native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
+                verified=self.bound_capture(value['revision'],value['zones'],deadline=time.monotonic()+15,
+                    replay=replays(value.get('replay')),native_policy=native_policy)==value['proof']
                 with self.store.locked() as directory:verified=verified and self._read(directory)==value
             except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):pass
         return dict(state='review' if value['state']=='active' and not verified else value['state'],verified=verified,

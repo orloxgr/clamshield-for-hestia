@@ -151,6 +151,22 @@ def render(source,*,rbl_zones=(),rbl_revision=None):
               '          set acl_m_clamshield_dnsbl_zone = $dnslist_domain\n'
               '          set acl_m_clamshield_dnsbl_value = $dnslist_value\n'
               '          log_message = ClamShield native IP-list provider access unavailable\n')
+    if rbl_revision is not None:
+        # Keep the original host-whitelist exemption authoritative after DNS
+        # ownership moves to the broker. Unknown host matching stays unknown.
+        eligibility=('  warn    domains = +local_domains\n'
+            '          set acl_m_clamshield_rbl_native_current = unknown\n\n'
+            '  warn    domains = +local_domains\n'
+            '          hosts = +whitelist\n'
+            '          set acl_m_clamshield_rbl_native_current = exempt\n\n'
+            '  warn    domains = +local_domains\n'+dns[1]+'\n'
+            '          set acl_m_clamshield_rbl_native_current = eligible\n\n')
+        for state in ('eligible','exempt','unknown'):
+            eligibility+=('  warn    domains = +local_domains\n'
+                '          condition = ${if eq{$acl_m_clamshield_rbl_native_current}{'+state+'}{yes}{no}}\n'
+                '          set acl_m_clamshield_rbl_native_'+state+' = $acl_m_clamshield_rbl_native_'+state+
+                r' : ${sg{$local_part@$domain}{:}{::}}'+'\n\n')
+        dns_text=eligibility+dns_text
     mime_text=('  warn    condition = '+LOCAL_MESSAGE+'\n'+mime[1]+'\n          set acl_m_clamshield_mime_blocked = 1\n\n'+mime[0]+'\n'
                '          condition = '+LOCAL_MESSAGE.removesuffix('{yes}{no}}')+'{no}{yes}}\n'+mime[1]+'\n')
     result=source
@@ -162,7 +178,8 @@ def render(source,*,rbl_zones=(),rbl_revision=None):
            '          set acl_m_clamshield_local_custody_ready = 0\n'
            '          set acl_m_clamshield_fallback_ready = 0\n\n')
     if rbl_revision is not None:
-        reset=reset.rstrip('\n')+'\n          set acl_m_clamshield_rbl_revision = '+rbl_revision+'\n\n'
+        reset=reset.rstrip('\n')+'\n          set acl_m_clamshield_rbl_revision = '+rbl_revision+'\n'
+        reset+=''.join('          set acl_m_clamshield_rbl_native_'+state+' =\n' for state in ('eligible','exempt','unknown'))+'\n'
     return MARKER+_fallback_subjects(result[:at]+reset+result[at:])
 
 

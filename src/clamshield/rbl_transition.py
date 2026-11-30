@@ -23,11 +23,12 @@ from .mail_adapter import bounded,sha,trusted
 from .mail_runtime import fingerprint,mode
 from .quarantine import rename_noreplace
 from .rbl_inventory import collect,inspect
-from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime
+from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays
 from .rbl_sa import render,verify
 from .rbl_settings import RblSettings,public
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
+from .rbl_native import NativePolicy
 from . import native_acl_runtime as acl
 
 FILENAME='rbl-transition.json'
@@ -308,7 +309,7 @@ class RblTransition:
         if sha(candidate['native_path'])!=candidate['native_sha256']:raise Conflict('Native source changed during RBL policy validation')
         stamp['source']=candidate['native_sha256']
         return dict(revision=expected_revision,zones=list(zones),stamp=stamp,delegation_sha256=hashlib.sha256(content.encode()).hexdigest(),
-            replay={scope:plan.plan for scope,plan in replay.items()}),content,candidate['content'],inventory
+            replay={scope:plan.plan for scope,plan in replay.items()},native_policy=NativePolicy.from_inventory(preview).plan),content,candidate['content'],inventory
 
     def prepare(self,*,expected_revision):
         with self.locked():
@@ -343,6 +344,30 @@ class RblTransition:
         if isinstance(exc,OSError):value['failure']['errno']=exc.errno
         self.save(value)
 
+    @staticmethod
+    def require_migration(plan,inventory):
+        """Only delegate predicates explained by the reviewed frozen plans.
+
+        Native conditions and supported dependent metas are now replayed. Other
+        active legacy predicates (including URI-to-IP/TXT checks) still require
+        reconciliation; a shared zone deny must not silently erase their policy.
+        """
+        plans=replays(plan.get('replay'))
+        if plans is None or 'native_policy' not in plan or 'exim' not in inventory:
+            raise Conflict('Frozen native and engine RBL plans are required before applying')
+        native=NativePolicy(plan['native_policy'])
+        if native.plan!=NativePolicy.from_inventory(inventory['exim']).plan:
+            raise Conflict('Native RBL conditions differ from the reviewed plan')
+        for scope in ('native','owned'):
+            current=inventory.get(scope,{})
+            if not isinstance(current.get('lists'),dict) or not isinstance(current.get('meta_rules'),dict):
+                raise Conflict('Current parsed RBL inventory is required before applying')
+            if any(not row['mapped'] and row['dns_allowed']
+                    for entry in current['lists'].values() for row in entry['rules']):
+                raise Conflict('Active legacy RBL predicates require migration review before delegation')
+            if set(current['meta_rules'])!=set(plans[scope].plan['rules']):
+                raise Conflict('Dependent RBL rules differ from the reviewed replay plan')
+
     def apply(self,*,expected_revision,review_token):
         if not isinstance(review_token,str) or not re.fullmatch(r'[a-f0-9]{32}',review_token):
             raise Conflict('A current RBL review token is required')
@@ -352,13 +377,7 @@ class RblTransition:
                 raise Conflict('Prepare and review the current RBL change before applying')
             self.consistent(value);plan,content,policy,_inventory=self.plan(expected_revision)
             if value.get('plan')!=plan:raise Conflict('RBL configuration changed since review; prepare again')
-            # These existing policies must be replayed from verified message
-            # evidence before a public Apply can enable this transition. Never
-            # silently drop a native reject or let !RBL acquire false points.
-            mixed=any(entry.get('kind')!='category-signal' for scope in ('native','owned')
-                for entry in _inventory.get(scope,{}).get('meta_rules',{}).values())
-            if mixed or plan['zones']:
-                raise Conflict('Native reject and dependent content rules need verified migration before applying RBL setup')
+            self.require_migration(plan,_inventory)
             with self.store.locked() as directory:record=self.store._read(directory)
             if record is None or public(record)['revision']!=expected_revision:raise Conflict('RBL settings changed before access verification')
             RblAccess(self.settings).require(record)
@@ -385,7 +404,7 @@ class RblTransition:
                     raise Conflict('Native configuration changed before RBL policy publication')
                 self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
                 self.reload_exim(value,services['exim']);self.phase(value,'verifying')
-                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'))
+                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'),native_policy=plan.get('native_policy'))
                 value.update(state='active',phase='complete');value.pop('token',None);self.save(value)
                 return applied
             except Exception as exc:self.failed(value,exc);raise

@@ -12,6 +12,10 @@ from clamshield.errors import ClamShieldError,Conflict,EngineError
 from clamshield.rbl_policy import draft
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_transition import RblTransition
+from clamshield.rbl_inventory import exim_lists
+
+
+def engine_plan():return dict(schema=1,leaves={},rules={},order=[],inputs=[])
 
 
 class FixtureTransition(RblTransition):
@@ -22,7 +26,9 @@ class FixtureTransition(RblTransition):
     def plan(self,expected_revision):
         self.store.snapshot(expected_revision=expected_revision)
         return (dict(revision=expected_revision,zones=[],stamp={'producer':hashlib.sha256(self.source.read_bytes()).hexdigest(),'source':'f'*64},
-                     fixture=self.fixture_generation),'private delegation config','delegated native policy',{'fixture':True})
+                     replay={scope:engine_plan() for scope in ('native','owned')},native_policy=dict(schema=1,entries=[]),
+                     fixture=self.fixture_generation),'private delegation config','delegated native policy',
+                     dict(exim=exim_lists('')[0],native=dict(lists={},meta_rules={}),owned=dict(lists={},meta_rules={})))
     def services(self):return {kind:dict(active=True,pid=index+10,birth=100,unit=kind) for index,kind in enumerate(('native','owned','exim'))}
     def restart(self,value,kind,expected):
         self.phase(value,kind+'-restart-intent');self.actions.append('restart-'+kind)
@@ -78,7 +84,8 @@ class TransitionTests(unittest.TestCase):
             def incompatible(revision):
                 plan,content,policy,inventory=original(revision)
                 if native:plan['zones']=['zen.spamhaus.org']
-                else:inventory={'native':{'meta_rules':{'CONTENT':{'kind':'mixed'}}}}
+                else:inventory['native']['meta_rules']={'CONTENT':{'kind':'mixed'}}
+                if native:plan['native_policy']=dict(schema=1,entries=[dict(position=1,id='psbl',categories=['spam'],condition=None)])
                 return plan,content,policy,inventory
             with self.subTest(native=native):
                 self.controller.plan=incompatible;review=self.prepare()
@@ -86,6 +93,35 @@ class TransitionTests(unittest.TestCase):
                 self.assertEqual([],self.controller.actions);self.controller.runtime.suspend.assert_not_called()
                 self.assertFalse(self.controller.config.exists())
         self.controller.plan=original
+
+    def test_only_unmapped_active_predicates_require_further_reconciliation(self):
+        original=self.controller.plan
+        def incompatible(revision):
+            plan,content,policy,inventory=original(revision)
+            inventory['native']['lists']={'spamcop':{'rules':[dict(mapped=False,dns_allowed=True)]}}
+            return plan,content,policy,inventory
+        self.controller.plan=incompatible;review=self.prepare()
+        with self.assertRaises(Conflict):self.apply(review)
+        self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists())
+        self.controller.plan=original
+
+    def test_verified_native_conditions_and_mixed_replay_can_pass_internal_gate(self):
+        original=self.controller.plan
+        def supported(revision):
+            plan,content,policy,inventory=original(revision)
+            inventory['exim']=exim_lists('psbl.surriel.com=127.0.0.2')[0]
+            plan['zones']=['psbl.surriel.com']
+            from clamshield.rbl_native import NativePolicy
+            plan['native_policy']=NativePolicy.from_inventory(inventory['exim']).plan
+            replay=dict(schema=1,leaves={'LIST':dict(id='psbl',categories=['spam'])},
+                rules={'CONTENT':dict(expression='LIST && BODY',scores=[1]*4,kind='mixed')},order=['CONTENT'],inputs=['BODY'])
+            plan['replay']['native']=replay
+            inventory['native']['meta_rules']={'CONTENT':dict(kind='mixed')}
+            return plan,content,policy,inventory
+        self.controller.plan=supported
+        self.assertTrue(self.apply(self.prepare())['verified'])
+        self.assertEqual(['restart-native','restart-owned','reload-exim'],self.controller.actions)
+        self.assertEqual(['psbl.surriel.com'],self.controller.runtime.activate.call_args.kwargs['zones'])
 
     def test_preparation_is_read_only_for_runtime_and_apply_has_explicit_service_order(self):
         plan=self.prepare();self.assertFalse(plan['applied']);self.assertEqual([],self.controller.actions)

@@ -18,7 +18,8 @@ def envelope(**overrides):
             'recipients': ['first@example.test', 'second@example.test']}
     data.update(overrides)
     fields = [data[k] for k in ('message_id', 'sender', 'remote_ip', 'authenticated_id', 'protocol')]
-    subjects='native_rbl_subjects' in data
+    eligibility='native_rbl_eligibility' in data
+    subjects='native_rbl_subjects' in data or eligibility
     rbl='native_rbl_revision' in data or subjects
     local=data.get('native_custody_supported') is True or rbl
     tagged=data.get('fallback_tags_supported') is True or local
@@ -28,9 +29,10 @@ def envelope(**overrides):
     if dnsbl:fields.extend([data.get('native_dnsbl_zone',''),data.get('native_dnsbl_value','')])
     if mime:fields.append(data.get('native_mime_blocked',''))
     if rbl:fields.append(data['native_rbl_revision'])
-    if subjects:fields.append(data['native_rbl_subjects'])
+    if subjects:fields.append(data.get('native_rbl_subjects',''))
+    if eligibility:fields.append(data['native_rbl_eligibility'])
     fields.extend(data['recipients'])
-    result = (b'CSMAIL08' if subjects else b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
+    result = (b'CSMAIL09' if eligibility else b'CSMAIL08' if subjects else b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
     for field in fields:
         value = field.encode()
         result += struct.pack('!I', len(value)) + value
@@ -39,6 +41,17 @@ def envelope(**overrides):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux sealed descriptors and native credentials')
 class MailBridgeTests(unittest.TestCase):
+    def test_native_whitelist_eligibility_requires_its_own_protocol_capability(self):
+        for states,expected in (('0:0',('unknown','unknown')),('1:2',('eligible','exempt')),('2:1',('exempt','eligible'))):
+            self.send(envelope(native_rbl_revision='d'*64,native_rbl_eligibility=states));request=self.get()
+            try:self.assertEqual(expected,request.native_rbl_eligibility)
+            finally:request.close()
+        for state in ('','yes','1','1:2:0','3:0','1\n:0','x'*2049):
+            self.send(envelope(native_rbl_revision='d'*64,native_rbl_eligibility=state))
+            with self.assertRaises(ClamShieldError):self.get()
+        self.send(envelope(native_rbl_revision='d'*64,native_rbl_subjects='{}'));request=self.get()
+        try:self.assertEqual(('unknown','unknown'),request.native_rbl_eligibility)
+        finally:request.close()
     def test_native_report_metadata_has_a_separate_bounded_protocol_field(self):
         payload='{"schema":1,"note":"native report"}'
         self.send(envelope(native_rbl_revision='d'*64,native_rbl_subjects=payload));request=self.get()

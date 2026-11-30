@@ -292,13 +292,16 @@ def exim_lists(text):
             try:
                 for code in match[3].split(','):ipaddress.IPv4Address(code)
             except ipaddress.AddressValueError:supported=False
+        if identifier and CATALOG[identifier].group=='domain-blocklist':supported=False
         delegate=bool(identifier and supported)
         if delegate:zones.append(match[1].lower().removesuffix('.'))
         result.append(dict(position=index+1,id=identifier,can_delegate=delegate,
             filtered=bool(match and match[2]),review_required=bool(
                 identifier and not supported or not match and entry!='+include_unknown'),
             condition=dict(operator=match[2],codes=sorted(set(match[3].split(','))))
-                if delegate and match[2] else None))
+                if delegate and match[2] else None,
+            categories=sorted(category for category,codes in CODES[identifier].items()
+                if any(_scope(identifier,match[1],lambda _code:True)(code) for code in codes)) if delegate else None))
     return dict(source='native-list-file',entries=result,review_required=any(row['review_required'] for row in result)),tuple(sorted(set(zones)))
 
 

@@ -661,3 +661,62 @@ URI-to-IP/TXT legacy predicates, key adoption, public reviewed Apply/Restore,
 current mail health, lifecycle/default/recovery wiring and installed SMTP/native
 UI/update/uninstall acceptance remain required. No shared service/configuration,
 package, real message, provider credential or live server was changed.
+
+
+## Native positive policy and per-recipient SMTP evidence — 2026-11-30
+
+A frozen NativePolicy now reuses the root IP result for supported native Exim
+reject conditions. It adds no query and no score. The supported = operator means
+any listed return code matches; != means none of the listed codes match. Component
+lists project the common reply to their own categories first; an empty component
+answer never satisfies !=. Failed, skipped, invalid or administrative replies are
+not positives. A provider disabled in the reviewed profile is explicitly disabled,
+not an invented negative lookup. Independent native entries stay native.
+
+The owned ACL observes native whitelist eligibility per local recipient and resets
+its lists at MAIL. CSMAIL09 transports an authenticated eligibility vector alongside
+the frozen revision and early SA evidence; protocols01–08 remain readable. Sender
+headers cannot supply eligibility. Conflicting/unobserved recipient eligibility
+remains unknown. Runtime receipts bind the exact native list file and frozen
+operator/category plan; changed native filters require a new review.
+
+The broker evaluates the shared root report once and reuses each eligibility
+outcome. Managed recipients retain their selected handling. Only unmanaged native
+handling uses a verified native positive for rejection; it cannot cancel a managed
+sibling's delivery. Exact frozen native matches can enter existing mixed-recipient
+custody while incomplete/forged matches cannot. Unknown native coverage cannot be
+made clean by an unrelated clean SA result. An unmanaged recipient with no requested
+AV/SA engine can run the authenticated peer check without starting a content scan;
+domain discovery is then explicitly unavailable, not an empty clean discovery.
+Requested content/malware checks continue normally.
+
+The internal transition gate now validates both frozen engine plans, matching
+native conditions and dependent-rule coverage instead of refusing every native
+zone or mixed meta. Active unmapped legacy predicates still stop delegation before
+file/service changes. Actual parsed configuration contains URI-to-IP ZEN checks
+and a TXT SpamCop predicate that still need reconciliation; they are not silently
+removed. Public Apply remains unavailable. Positive controller service/probe
+observations are injected and do not establish installed activation.
+
+Final manifest-bound guarded subset:382 tests, zero skips, plus strict native ABI
+compilation, PHP lint/render, Node syntax, private Exim queue transport and existing
+SA packet/MIME/DBL maximum evidence. Eight comparisons against actual Exim DNS-list
+semantics cover multi-record =/!=, NXDOMAIN and SERVFAIL. The intentional safety
+difference refuses a mixed legitimate/administrative reply even where a raw native
+filter matches. Native policy reuse sends no additional query.
+
+Two actual private SMTP transactions on one connection exercise the current C
+bridge and owned ACL with two recipients. Native whitelist eligibility reverses
+between messages after MAIL reset. Each message sends exactly one root PSBL query,
+none to the later SpamCop/native managed lists, and keeps one2.7-point contribution.
+A forged eligibility header has no effect. Messages are accepted only into an inert
+private queue; this is isolated SMTP transport evidence, not installed Apply or
+real delivery/custody acceptance. The trusted external peer is a restricted Exim
+-oMa test simulation. Resolver tests use child-only private mount namespaces; the
+host resolver fingerprint is unchanged before/after. No shared service/config,
+package, real message, provider credential or live server was changed.
+
+Remaining full scope: URI-to-IP/TXT legacy reconciliation, explicit masked key
+adoption, public reviewed Prepare/Apply/Restore, per-list current mail health,
+lifecycle/fresh-PSBL/recovery wiring and installed Apply/Restore/SMTP/native-Hestia
+UI/install/update/uninstall acceptance. The goal remains active.

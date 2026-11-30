@@ -57,7 +57,7 @@ class MessageRbl:
         if native is not None:
             native.clear();native.update(complete=False,source='native-rbl-unverified')
 
-    def finish(self,scan,native):
+    def finish(self,scan,native,*,allow_ip_only=False):
         """Mutate trusted engine results once, never once per recipient."""
         if self.finished:raise EngineError('RBL message decision was already evaluated')
         self.finished=True
@@ -96,7 +96,9 @@ class MessageRbl:
                 reason='meta-unverified';applied.prove_inputs('native',native_subjects,native['score'])
                 native['rbl_subjects']=native_subjects
                 if subjects is None:subjects=native_subjects;source='native-spamd'
-            if subjects is None:raise EngineError('No verified MIME subjects are available')
+            ip_only=subjects is None and allow_ip_only and native is None and scan.get('spam_score') is None and self.request.native_spam_score is None
+            if subjects is None and not ip_only:raise EngineError('No verified MIME subjects are available')
+            if ip_only:source='native-ip-only'
             reason='evaluation-unavailable'
             try:
                 resolver=Resolver.system(timeout=.5,maximum_queries=24)
@@ -106,12 +108,23 @@ class MessageRbl:
                 resolver=UnavailableResolver()
                 scan['complete']=False;scan.setdefault('errors',[]).append('RblUnavailable')
                 scan['rbl_error']=dict(reason=reason,revision=revision)
-            report=applied.check(self.request,subjects,resolver=resolver,deadline=limit)
+            if ip_only:
+                # No content engine was requested for these unmanaged recipients.
+                # Domain discovery remains explicitly unavailable, never empty/
+                # clean, while the authenticated peer's native IP policy runs.
+                report=applied.snapshot.check(self.request,domains=None,domains_complete=False,resolver=resolver,deadline=limit)
+            else:report=applied.check(self.request,subjects,resolver=resolver,deadline=limit)
             reason='meta-unverified'
             if owned_subjects is not None:
                 correction=applied.correction('owned',report,owned_subjects,scan['spam_score'])
                 if correction is not None:scan['rbl_meta']=correction
             scan['rbl_report']=report;scan['rbl_subject_source']=source
+            if applied.native_policy is not None:
+                states=getattr(self.request,'native_rbl_eligibility',()) or ('unknown',)*len(self.request.recipients)
+                if (not isinstance(states,tuple) or len(states)!=len(self.request.recipients) or
+                        any(state not in ('eligible','exempt','unknown') for state in states)):
+                    raise EngineError('Native RBL eligibility does not match the envelope')
+                scan['rbl_native']={state:applied.native_policy.evaluate(report,state) for state in set(states)}
             if native is not None:
                 native['content_score']=native['score'];native['score']+=report['score']
                 correction=applied.correction('native',report,native_subjects,native['content_score'])
@@ -125,4 +138,5 @@ class MessageRbl:
         except FAILURES:
             self.early_verified=False
             scan.pop('rbl_meta',None);scan.pop('rbl_report',None)
+            scan.pop('rbl_native',None)
             self.discard(scan,native,reason,getattr(self.request,'native_rbl_revision',''))
