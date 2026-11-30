@@ -17,6 +17,8 @@ if (!$data['context']['admin']) return; ?>
 </form>
 <details><summary class="button cs-disclosure"><i class="fas fa-caret-right cs-disclosure-icon" aria-hidden="true"></i>Migration review</summary>
 <button class="button" type="button" id="cs-rbl-review-refresh">Inspect current migration</button>
+<button class="button" type="button" id="cs-rbl-key-review" hidden>Find installed provider keys</button>
+<div id="cs-rbl-key-review-result" role="status"></div>
 <div id="cs-rbl-review"><p>Inspect current native rules and compare their category scores with your saved draft.</p></div></details>
 <details><summary class="button cs-disclosure"><i class="fas fa-caret-right cs-disclosure-icon" aria-hidden="true"></i>Observed DNS responses</summary>
 <p>Passive native Exim and SpamAssassin observations are separate from explicit access tests. No observation means unknown. A response does not establish provider eligibility or complete scanner coverage.</p>

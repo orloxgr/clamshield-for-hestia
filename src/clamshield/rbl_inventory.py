@@ -327,8 +327,8 @@ def inspect(mode, *, path=None,deadline=None):
     except (ValueError,TypeError,RecursionError):raise EngineError('Invalid parsed RBL inventory') from None
 
 
-def collect(settings,*,deadline=None):
-    """No file/service changes. A stable source stamp is not runtime proof."""
+def capture(settings,*,deadline=None):
+    """Root-private parsed sources; may contain credentials, never publish."""
     from .native_spam_safety import NativeSpamSafety
     from .spamassassin import SpamAssassinControls
     native=NativeSpamSafety(settings);controls=SpamAssassinControls(settings)
@@ -350,7 +350,13 @@ def collect(settings,*,deadline=None):
             try:text=raw.decode('utf-8')
             except UnicodeError:raise EngineError('Invalid native DNSBL list encoding') from None
         finally:os.close(fd)
-    exim,_private_zones=exim_lists(text)
+    exim_lists(text)
     if before!=(native.configuration_stamp(),controls.runtime_stamp(),native.snapshot(owned_path),native.snapshot(exim_path)):
         raise Conflict('RBL configuration changed during inventory')
-    return dict(native=summarize(native_catalog),owned=summarize(owned_catalog),exim=exim)
+    return dict(native=native_catalog,owned=owned_catalog,exim=text,stamp=before)
+
+
+def collect(settings,*,deadline=None):
+    """No file/service changes. A stable source stamp is not runtime proof."""
+    raw=capture(settings,deadline=deadline)
+    return dict(native=summarize(raw['native']),owned=summarize(raw['owned']),exim=exim_lists(raw['exim'])[0])

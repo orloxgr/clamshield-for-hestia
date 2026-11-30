@@ -64,6 +64,19 @@ class RblControls:
         self.audit.audit(context,'rbl.settings_saved','server',{'revision':draft['revision']})
         return dict(draft=draft,saved=True,applied=False)
 
+    def key_review(self,context,revision):
+        self.authorize(context)
+        from .rbl_credentials import KeyMigration
+        return KeyMigration(self.settings).inspect(context,revision=revision,authorize=self.authorize)
+
+    def key_adopt(self,context,provider,token,revision,replace):
+        self.authorize(context)
+        from .rbl_credentials import KeyMigration
+        result=KeyMigration(self.settings).adopt(context,provider=provider,token=token,revision=revision,
+            replace=replace,authorize=self.authorize)
+        if result['saved']:self.audit.audit(context,'rbl.key_adopted','server',dict(provider=provider,revision=result['draft']['revision']))
+        return result
+
     def test(self,context,identifier,revision,acknowledged):
         self.authorize(context)
         result=self.access.test(identifier,expected_revision=revision,acknowledged=acknowledged)

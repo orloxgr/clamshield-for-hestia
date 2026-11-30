@@ -61,6 +61,7 @@
   if(state.draft)paragraph(runtime,'Saved draft: '+(state.runtime.revision===state.draft.revision?'Same revision as applied runtime':'Not applied to the current runtime'));
   paragraph(runtime,state.activation_note);
   renderLegacy();const draft=state.draft;form.hidden=!draft;$('cs-rbl-create').hidden=!!draft;
+  $('cs-rbl-key-review').hidden=!draft;$('cs-rbl-key-review-result').replaceChildren();
   $('cs-rbl-lists').replaceChildren();$('cs-rbl-credentials').replaceChildren();
   if(!draft){feedback('Existing settings retained. Create a draft to review the new setup.');return;}
   const credentials=$('cs-rbl-credentials');
@@ -166,6 +167,30 @@
  }));
  $('cs-rbl-review-refresh').addEventListener('click',event=>run(event.currentTarget,async()=>{
   feedback('Inspecting current native rules…');const result=await request('rbl-migration-review');review(result.inventory,result.score_proposals);feedback('Migration inspection complete. Nothing was saved or applied.');
+ }));
+ $('cs-rbl-key-review').addEventListener('click',event=>run(event.currentTarget,async()=>{
+  if(dirty)throw new Error('Save or reload your draft before inspecting installed keys.');
+  feedback('Inspecting installed provider keys without DNS requests…');
+  const result=await request('rbl-key-review',{revision:state.draft.revision}),target=$('cs-rbl-key-review-result');target.replaceChildren();
+  const names={native:'Native SpamAssassin',owned:'ClamShield SpamAssassin',exim:'Native Exim'};
+  for(const row of result.providers){
+   const section=node('fieldset'),title=row.provider==='spamhaus'?'Spamhaus DQS':'SpamRATS';section.append(node('legend',title));
+   paragraph(section,row.state==='not-found'?'No documented installed key found. Enter your authorized key above.':row.state==='conflict'?'Different installed keys found. Enter the intended shared key above; none was selected automatically.':row.state==='already-saved'?'The installed key is already saved in this draft.':'One installed key found. Its value stays private.');
+   for(const [scope,ids] of Object.entries(row.sources))paragraph(section,names[scope]+': '+ids.map(id=>state.catalog.find(item=>item.id===id)?.label||id).join(', '));
+   if(row.state==='available'){
+    const adopt=node('button',row.replaces?'Replace saved key with installed key':'Use installed key in saved draft',{type:'button',className:'button'});
+    adopt.addEventListener('click',()=>run(adopt,async()=>{
+     if(dirty)throw new Error('Save or reload your draft, then inspect installed keys again.');
+     const saved=await request('rbl-key-adopt',{provider:row.provider,review_token:row.token,revision:result.revision,acknowledged:String(row.replaces)});
+     state.draft=saved.draft;if(saved.saved)for(const access of Object.values(state.access))access.current=false;
+     render();$('cs-rbl-save-status').textContent='Installed provider key saved in the draft. Lists, scores and priority are unchanged. Test access before applying.';
+     feedback(saved.saved?'Provider key adopted. Running configuration is unchanged.':'The key is already saved.');
+    }));section.append(adopt);
+   }
+   target.append(section);
+  }
+  paragraph(target,'Review expires at '+date(result.expires)+'. Adoption changes only the saved draft; it does not test access or activate a provider.');
+  feedback('Installed key inspection complete. No key was copied or activated.');
  }));
  $('cs-rbl-diagnostics').addEventListener('click',event=>run(event.currentTarget,async()=>{
   const result=await request('rbl-diagnostics'),target=$('cs-rbl-observations');target.replaceChildren();if(result.error)paragraph(target,result.error);

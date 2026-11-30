@@ -22,7 +22,7 @@ class ControlTests(unittest.TestCase):
 
     def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
         with patch('clamshield.rbl_controls.RblControls') as controls:
-            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review'):
+            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt'):
                 with self.subTest(action=action),self.assertRaises(AccessDenied):
                     self.app().dispatch(dict(actor='alice',action=action,admin=True,role='admin',credentials={'spamhaus':'fixture-secret'}))
             controls.assert_not_called()

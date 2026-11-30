@@ -509,12 +509,26 @@ a field override changes only that field; other fields follow later parent edits
 overrides. Sender allowlists affect spam scoring; malware/phishing policies
 remain independent. Exact-content exceptions have separate scope and permissions.
 
-**Email Shield → SpamAssassin** provides its classification threshold, installed-rule catalog,
-rule overrides, RBL/URIBL switches and DNS-zone restrictions. Domain spam/high-spam
+**Settings → SpamAssassin** provides its classification threshold, installed-rule
+catalog and content-rule overrides. **Settings → RBLs** owns RBL/URIBL switches,
+DNS-zone restrictions, shared provider keys and DNS access diagnostics. Domain spam/high-spam
 thresholds act on the final score including signature weights. The catalog
 shows installed base scores; the editor records applied overrides. Zone/list
 access also depends on the server resolver and provider restrictions. A saved
 toggle does not prove public-list access. Pyzor/Razor2/DCC are disabled by default.
+
+In **RBLs → Migration review**, **Find installed provider keys** inspects the
+parsed native/ClamShield SpamAssassin and native Exim sources without DNS queries.
+It shows provider/source labels, never the key or a key fragment. A unique
+documented key can be copied into the saved draft with **Use installed key in
+saved draft**. Replacing another saved key has an explicit **Replace saved key
+with installed key** action. Different installed keys require manual entry of the
+intended shared key; the plugin does not guess. Reviews expire after ten minutes
+and are invalidated by a changed draft, source or administrator identity.
+Adoption preserves list switches, scores, priority and other keys. It does not
+test access or activate the new setup. Access tests must use the resulting saved
+revision. Public activation remains unavailable until the remaining legacy-rule
+migration and installed lifecycle acceptance are complete.
 
 DNS query observations come from verified message scans. Provider-blocked replies
 and resolver error replies appear separately; neither adds administrative spam

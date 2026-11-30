@@ -720,3 +720,40 @@ Remaining full scope: URI-to-IP/TXT legacy reconciliation, explicit masked key
 adoption, public reviewed Prepare/Apply/Restore, per-list current mail health,
 lifecycle/fresh-PSBL/recovery wiring and installed Apply/Restore/SMTP/native-Hestia
 UI/install/update/uninstall acceptance. The goal remains active.
+
+
+## Explicit installed-key adoption — 2026-11-30
+
+Migration review can now inspect installed provider keys and explicitly adopt a
+unique documented key into the saved draft. It recognizes exactly one key label
+on the supported SpamRATS and Spamhaus DQS endpoints, including existing Spamhaus
+component aliases. It never treats a public zone, nested hostname, RATS Auth/All,
+unknown custom mode or a key-bearing query-deny restriction as an adoption source.
+Only parsed rule endpoints and the native list file are eligible. A root-private
+capture reuses the existing stable file/parser inventory; collect() still returns
+only the safe public summary.
+
+Review displays source scopes and list labels without raw keys, fragments,
+endpoints or public key-dependent hashes. Its private0600 receipt contains only
+opaque random provider tokens, administrator identity, draft revision, expiry and
+a private source digest. The digest binds actual parsed sources and file identity.
+No duplicate plaintext key is persisted by inspection. Adoption reparses current
+sources and reauthorizes before a single atomic settings write. Stale, substituted,
+conflicting, expired or replayed reviews cannot write. A different saved key needs
+an explicit replacement action; the same saved key is unchanged. Other keys,
+list switches, scores and order remain intact. Adoption never runs DNS, validates
+entitlement or marks a provider applied; access results follow the new revision.
+
+The administrator-only root actions and native-control UI are connected through
+the existing CSRF/session bridge. The browser cannot choose a path, endpoint or
+raw installed key. Unsaved UI edits block adoption instead of being overwritten.
+The local unstyled PHP/browser fixture verified inspection, a conflicting provider
+without an adoption action, the unsaved-edit refusal, reload and explicit saved-key
+feedback with every list still disabled. This is source/UI evidence, not installed
+native-Hestia theme or activation acceptance. The guarded source suite has389 tests,
+zero skips; private evidence records actual installed discovery only as provider
+counts/source labels. No real key was adopted or used in a provider query. Existing
+private Exim SMTP, packet suppression, MIME/DBL and native predicate proofs remain
+covered. The full goal remains active: URI-to-IP/TXT reconciliation, public reviewed
+Prepare/Apply/Restore, current per-list mail health, lifecycle/fresh defaults/recovery
+and installed Apply/Restore/SMTP/UI/install/update/uninstall acceptance are pending.

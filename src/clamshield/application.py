@@ -50,7 +50,7 @@ class Application:
 
     def _dispatch(self,request,context):
         action=request.get('action','dashboard')
-        if action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review'):
+        if action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt'):
             if not context['admin']:raise AccessDenied('Administrator access required')
             from .rbl_controls import RblControls
             controls=RblControls(self.settings,self.store,self.hestia)
@@ -58,6 +58,8 @@ class Application:
             if action=='rbl-draft-create':return controls.create(context)
             if action=='rbl-diagnostics':return controls.diagnostics(context)
             if action=='rbl-migration-review':return controls.preview(context)
+            if action=='rbl-key-review':return controls.key_review(context,request.get('revision'))
+            if action=='rbl-key-adopt':return controls.key_adopt(context,request.get('provider'),request.get('review_token'),request.get('revision'),request.get('acknowledged'))
             if action=='rbl-legacy-save':return controls.save_legacy(context,request.get('policy'),request.get('revision'))
             if action=='rbl-test-access':return controls.test(context,request.get('list'),request.get('revision'),request.get('acknowledged'))
             return controls.save(context,request.get('policy'),request.get('revision'),request.get('credentials'))
