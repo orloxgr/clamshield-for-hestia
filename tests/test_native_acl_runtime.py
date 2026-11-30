@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from unittest.mock import Mock,patch
 
-from clamshield.errors import Conflict
-from clamshield.native_acl_runtime import verify_unit,verify_selector,selector_text
+from clamshield.errors import Conflict,EngineError
+from clamshield.native_acl_runtime import verify_unit,verify_selector,selector_text,prepare
 
 GUARD=Path('/etc/systemd/system/exim4.service.d/clamshield-mail.conf')
 VENDOR='''# /usr/lib/systemd/system/exim4.service
@@ -16,6 +16,29 @@ ExecReload=/usr/sbin/update-exim4.conf $UPEX4OPTS ; \\
 
 
 class NativeAclRuntimeTests(unittest.TestCase):
+    def test_preparation_publishes_only_after_candidate_validation(self):
+        from clamshield.mail_adapter import sha
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);native=root/'native.conf';native.write_text('native source')
+            target=root/'policy.conf';target.write_text('previous policy')
+            rendered=dict(content='new reviewed policy',native_path=native,native_sha256=sha(native))
+            def validate(arguments,**kwargs):
+                self.assertEqual('previous policy',target.read_text())
+                self.assertEqual(rendered['content'],Path(arguments[2]).read_text())
+            with patch('clamshield.native_acl_runtime.RUNTIME',root),patch('clamshield.native_acl_runtime.POLICY',target), \
+                 patch('clamshield.native_acl_runtime.candidate',return_value=rendered) as render_candidate, \
+                 patch('clamshield.native_acl_runtime.verify_selector'),patch('clamshield.native_acl_runtime.bounded',side_effect=validate):
+                result=prepare(rbl_zones=['zen.spamhaus.org'],rbl_revision='a'*64)
+                render_candidate.assert_called_once_with(rbl_zones=['zen.spamhaus.org'],rbl_revision='a'*64)
+            self.assertEqual('new reviewed policy',target.read_text())
+            self.assertEqual(sha(target),result['policy_sha256'])
+            rendered['content']='invalid replacement'
+            with patch('clamshield.native_acl_runtime.RUNTIME',root),patch('clamshield.native_acl_runtime.POLICY',target), \
+                 patch('clamshield.native_acl_runtime.candidate',return_value=rendered), \
+                 patch('clamshield.native_acl_runtime.bounded',side_effect=EngineError('Invalid config')),self.assertRaises(EngineError):
+                prepare()
+            self.assertEqual('new reviewed policy',target.read_text())
+
     def test_known_vendor_reload_and_own_override_are_supported(self):
         text=VENDOR+'\n# '+str(GUARD)+'\nExecReload=\nExecReload=kill -HUP $MAINPID\n'
         with patch('clamshield.native_acl_runtime.bounded',return_value=Mock(stdout=text.encode())):

@@ -304,3 +304,49 @@ service, real mailbox, public provider or live server changed.
 The full goal remains active: applied immutable receipts/process proofs and
 broker invocation, complete migration review/actions, Settings/RBLs UI, access
 tests and installed SMTP/update/removal acceptance are still outstanding.
+
+## Applied snapshot verifier — 2026-11-30
+
+`rbl_runtime.RblRuntime` can attest already-prepared delegation and publish a
+separate root-private applied receipt. It does not publish configuration, restart
+services, establish file ownership, test provider access or expose an Apply action.
+The transition controller and broker wiring remain required. No installed runtime
+has been activated by this step.
+
+The real verifier requires exact native-list coverage, a byte-matching rendered
+Exim policy, private mail-readable owned CF, the current producer source, stable
+native/owned main processes, current rule/configuration stamps and APT package
+identity. It checks final parsed DNS maps in both paths and probes both authenticated
+scanner clients for the same revision/source/delegation plus the owned policy
+canary. Incomplete discovery cannot attest readiness. A service/configuration
+change between observations aborts publication rather than automatically retrying.
+
+The receipt freezes policy and keys separately from later draft Saves. Loading it
+requires authenticated native revision/process metadata and newly observed runtime
+binding, followed by a second receipt check to catch a concurrent suspension. The
+returned immutable Applied wrapper binds URI discovery to that exact producer.
+An explicit suspend blocks new loads without deleting choices or changing mail.
+Status exposes no keys, raw endpoints, file hashes or private process evidence.
+These observations prove runtime binding only, not provider authorization.
+
+Private draft/applied JSON now share descriptor-relative bounded atomic I/O with
+two fixed allowed names. Null/non-object/duplicate-field records are invalid,
+not absent installations to initialize with defaults. Existing storage protections
+remain. `native_acl_runtime.candidate()` separates rendering from publication;
+normal prepare still parses a temporary candidate before atomically publishing it.
+
+The guarded current-source harness passed 247 tests without skips. New tests use
+real root-private files and sealed snapshots with injected external service/report
+observations for the positive activation path. They cover compare-and-swap races,
+later key/score changes, actual loopback queries using the frozen old key, changed
+runtime, absent delegation, missing native coverage, unsafe records, invalid
+producer/revision/canaries and incomplete probes. These are not positive installed
+dual-daemon activation evidence. The real verifier rejects missing prepared files
+without changing any installed service/configuration. The new pure candidate also
+rendered the lab's actual native source and passed installed Exim parsing without
+publishing it. Existing real private-queue, SA packet and MIME controls still pass.
+
+Still required by the complete goal: owned transition/restore receipts, migration
+resolution/key adoption, controller/broker/lifecycle integration, root-authorized
+Settings/RBLs, access/health controls and positive installed SMTP/UI/update/removal
+acceptance. The broker's unverified-delegation fallback has not been removed.

@@ -1,0 +1,233 @@
+"""Private applied RBL snapshots, attested against both real SA services.
+
+This verifier publishes no configuration and restarts no service. The transition
+controller must first prepare owned delegation files and the native ACL candidate.
+An applied receipt proves runtime binding; it does not confer file ownership for
+restoration. Draft Saves never mutate an existing applied message snapshot.
+"""
+import fcntl
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import pwd
+import re
+import subprocess
+import time
+
+from .errors import AccessDenied,ClamShieldError,Conflict,EngineError
+from .rbl_decision import Snapshot
+from .rbl_inventory import exim_lists,identify,inspect
+from .rbl_sa import MARKER,verify
+from .rbl_settings import RblSettings,public,validate_record
+from .rbl_subjects import validate as validate_subjects
+
+CONFIG=Path('/etc/spamassassin/zz-clamshield-rbl.cf')
+PLUGIN=Path('/etc/spamassassin/clamshield-rbl.pm')
+SOURCE=Path(__file__).resolve().parents[2]/'tools/rbl-subjects.pm'
+FILENAME='rbl-applied.json'
+
+
+@dataclass(frozen=True)
+class Applied:
+    snapshot: Snapshot
+    producer_sha256: str
+
+    def check(self,request,discovery,*,resolver,deadline):
+        return self.snapshot.check_discovered(request,discovery,
+            producer_sha256=self.producer_sha256,resolver=resolver,deadline=deadline)
+
+
+def zones_checked(zones):
+    if (not isinstance(zones,(tuple,list)) or len(zones)>128 or
+            any(not isinstance(zone,str) or identify(zone) is None or
+                zone!=zone.lower() or zone.endswith('.') for zone in zones) or
+            len(zones)!=len(set(zones))):
+        raise ClamShieldError('Invalid managed native delegation zones')
+    return sorted(zones)
+
+
+def receipt(value):
+    if value is None:return None
+    if (not isinstance(value,dict) or set(value)!={'owner','schema','state','record','revision','zones','proof','applied_at'} or
+            value['owner']!='clamshield' or type(value['schema']) is not int or value['schema']!=1 or
+            value['state'] not in ('active','review','restored') or
+            type(value['applied_at']) not in (int,float) or not math.isfinite(value['applied_at']) or value['applied_at']<=0 or
+            not isinstance(value['proof'],dict) or set(value['proof'])!={'native','owned','files','configuration','owned_policy'}):
+        raise EngineError('Invalid applied RBL receipt')
+    record=validate_record(value['record'])
+    if value['revision']!=public(record)['revision']:raise EngineError('Applied RBL revision does not match its frozen settings')
+    zones_checked(value['zones'])
+    # The complete proof is compared to newly observed trusted runtime data.
+    # Reject unexpected types/oversize data before traversing it or comparing.
+    try:encoded=json.dumps(value['proof'],sort_keys=True,allow_nan=False)
+    except (ValueError,TypeError,RecursionError):raise EngineError('Invalid applied RBL runtime proof') from None
+    if len(encoded)>32768:raise EngineError('Applied RBL runtime proof exceeds its limit')
+    return value
+
+
+class RblRuntime:
+    def __init__(self,settings,*,config=CONFIG,plugin=PLUGIN,source=SOURCE,native_list=Path('/etc/exim4/dnsbl.conf')):
+        self.settings=settings;self.store=RblSettings(settings)
+        self.config,self.plugin,self.source=Path(config),Path(plugin),Path(source)
+        self.native_list=Path(native_list)
+
+    def _read(self,directory):return receipt(self.store._read_json(directory,FILENAME))
+
+    def _native_zones(self,zones):
+        from .mail_adapter import trusted
+        info=trusted(self.native_list)
+        if info.st_size>65536:raise EngineError('Native DNSBL list exceeds its limit')
+        fd=os.open(self.native_list,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        try:
+            current=os.fstat(fd)
+            if (current.st_dev,current.st_ino,current.st_size,current.st_mtime_ns,current.st_ctime_ns)!=(
+                    info.st_dev,info.st_ino,info.st_size,info.st_mtime_ns,info.st_ctime_ns):
+                raise Conflict('Native DNSBL list changed during verification')
+            with os.fdopen(fd,'rb',closefd=False) as stream:raw=stream.read(65537)
+        finally:os.close(fd)
+        if len(raw)>65536:raise EngineError('Native DNSBL list exceeds its limit')
+        try:preview,expected=exim_lists(raw.decode('utf-8'))
+        except UnicodeError:raise EngineError('Invalid native DNSBL list encoding') from None
+        if preview['review_required'] or sorted(zones)!=list(expected):
+            raise EngineError('Native DNSBL delegation is incomplete or requires review')
+        return hashlib.sha256(raw).hexdigest()
+
+    def _capture(self,revision,zones,*,deadline):
+        from .mail_adapter import bounded,sha,trusted
+        from .mail_bridge import process_start
+        from .mail_scanners import _remaining
+        from .native_spam_safety import NativeSpamSafety
+        from .spamassassin import SpamAssassinControls,UNIT
+        from .spamassassin_binding import process
+        from . import native_acl_runtime as acl
+        _remaining(deadline)
+        native_list_sha=self._native_zones(zones)
+        info=trusted(self.config)
+        if info.st_mode&0o007 or info.st_gid!=pwd.getpwnam('debian-spamd').pw_gid:
+            raise EngineError('RBL delegation configuration is not private to the mail service')
+        for path in (self.config,self.plugin,self.source):
+            if trusted(path).st_size>65536:raise EngineError('RBL delegation file exceeds its limit')
+        if not self.config.read_text().startswith(MARKER) or sha(self.plugin)!=sha(self.source):
+            raise EngineError('RBL delegation source binding changed')
+        candidate=acl.candidate(rbl_zones=zones,rbl_revision=revision)
+        if sha(acl.POLICY)!=hashlib.sha256(candidate['content'].encode()).hexdigest():
+            raise EngineError('Native ACL has not loaded the reviewed RBL delegation')
+        native=NativeSpamSafety(self.settings);service=native.service()
+        if not service['active']:raise EngineError('Native SpamAssassin must be active for RBL verification')
+        result=bounded(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState,MainPID,Job'],
+                       timeout=min(3,_remaining(deadline)))
+        fields=dict(line.split('=',1) for line in result.stdout.decode().splitlines() if '=' in line)
+        if (fields.get('ActiveState')!='active' or fields.get('Job','0') not in ('','0') or
+                not re.fullmatch(r'[1-9][0-9]{0,9}',fields.get('MainPID',''))):
+            raise EngineError('Owned SpamAssassin is not ready for RBL verification')
+        pid=int(fields['MainPID']);owned=process(dict(pid=pid,birth=process_start(pid)))
+        controls=SpamAssassinControls(self.settings);current=controls.configured()
+        if current is None or controls.journal.exists():raise EngineError('Owned SpamAssassin configuration is not verified')
+        files={str(path):sha(path) for path in (self.config,self.plugin,self.source,acl.POLICY,
+            candidate['native_path'],acl.DEFAULT,Path('/opt/clamshield-mail/local_scan.so'),controls.active,
+            Path('/usr/sbin/spamd'),Path('/usr/share/perl5/Mail/SpamAssassin.pm'))}
+        if sha(self.native_list)!=native_list_sha:raise Conflict('Native DNSBL list changed during verification')
+        files[str(self.native_list)]=native_list_sha
+        # Package version binds vendor modules even when the top-level script
+        # bytes did not change. No package operation or update is performed.
+        version=bounded(['/usr/bin/dpkg-query','-W','-f=${Version}','spamassassin'],
+                        timeout=min(3,_remaining(deadline))).stdout.decode().strip()
+        if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,100}',version):raise EngineError('SpamAssassin package identity is unavailable')
+        configuration=dict(native=native.configuration_stamp(),owned=controls.runtime_stamp(),package=version)
+        _remaining(deadline)
+        return dict(native=service,owned=owned,files=files,configuration=configuration,owned_policy=current['revision'])
+
+    def _probe(self,revision,proof,*,deadline):
+        from .mail_bridge import SEALS
+        from .mail_scanners import SpamAssassin
+        from .native_spam_client import NativeSpamAssassin
+        from .spamassassin import SpamAssassinControls
+        from .spamassassin_binding import process
+        controls=SpamAssassinControls(self.settings)
+        producer=proof['files'][str(self.source)]
+        payload=('From: probe@localhost\r\nTo: probe@localhost\r\nSubject: RBL delegation verification\r\n'
+            'X-ClamShield-RBL-Probe: '+revision+'\r\nX-ClamShield-Config: '+proof['owned_policy']+
+            '\r\n\r\nClamShield local configuration proof without external links.\r\n').encode()
+        fd=os.memfd_create('rbl-runtime-probe',os.MFD_ALLOW_SEALING|os.MFD_CLOEXEC)
+        try:
+            os.write(fd,payload);fcntl.fcntl(fd,fcntl.F_ADD_SEALS,SEALS)
+            native=NativeSpamAssassin().scan(fd,deadline=deadline,rbl_revision=revision,rbl_producer=producer)
+            owned=SpamAssassin('/run/clamshield-mail-spamd/spamd.sock',expected_uid=pwd.getpwnam('debian-spamd').pw_uid,
+                              timeout=20).scan(fd,deadline=deadline)
+            process(owned.get('_peer'))
+            controls.verify_contributions(owned,proof['configuration']['owned'])
+            marker='CLAMSHIELD_RBL_READY_'+revision[:16]
+            if (not re.search(r'\b'+marker+r'\b',native['report']) or marker not in owned['symbols'] or
+                    'CLAMSHIELD_CONFIG_'+proof['owned_policy'][:16] not in owned['symbols']):
+                raise EngineError('Both SpamAssassin services must prove the same RBL revision')
+            for report in (native,owned):
+                subjects=validate_subjects(report.get('rbl_subjects'),revision=revision,
+                    producer_sha256=producer,require_delegation=True)
+                if not subjects['complete'] or subjects['domains']:
+                    raise EngineError('RBL verification discovery did not complete')
+        finally:os.close(fd)
+
+    def activate(self,*,expected_revision,zones):
+        """Attest already-prepared files/services, then atomically publish Apply.
+
+        The transition controller supplies only reviewed native zones. No root
+        lock is held during network probes; a concurrent Save/suspend aborts the
+        final compare-and-swap. This method changes only the private receipt.
+        """
+        zones=zones_checked(zones)
+        with self.store.locked() as directory:
+            record=self.store._read(directory);prior=self._read(directory)
+            if record is None or public(record)['revision']!=expected_revision:
+                raise Conflict('RBL draft changed before activation')
+        deadline=time.monotonic()+60
+        before=self._capture(expected_revision,zones,deadline=deadline)
+        verify(inspect('native')['dns_query_blocked'])
+        from .spamassassin import SpamAssassinControls
+        verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
+        self._probe(expected_revision,before,deadline=deadline)
+        if self._capture(expected_revision,zones,deadline=deadline)!=before:
+            raise Conflict('RBL runtime changed during activation proof')
+        value=receipt(dict(owner='clamshield',schema=1,state='active',record=record,revision=expected_revision,
+            zones=zones,proof=before,applied_at=time.time()))
+        with self.store.locked() as directory:
+            if self.store._read(directory)!=record or self._read(directory)!=prior:
+                raise Conflict('RBL settings or applied state changed during verification')
+            self.store._write_json(directory,FILENAME,value)
+        return dict(state='active',revision=expected_revision,applied_at=value['applied_at'],verified=True)
+
+    def suspend(self):
+        """Explicit transition gate; do not retry, delete settings or touch mail."""
+        with self.store.locked() as directory:
+            value=self._read(directory)
+            if value is not None:
+                value=dict(value,state='review');self.store._write_json(directory,FILENAME,value)
+
+    def load(self,request,*,deadline):
+        if (type(getattr(request,'peer_pid',None)) is not int or request.peer_pid<1 or
+                type(getattr(request,'peer_start',None)) is not int or request.peer_start<1):
+            raise AccessDenied('Applied RBL settings require authenticated native transport')
+        with self.store.locked() as directory:value=self._read(directory)
+        if (value is None or value['state']!='active' or value['revision']!=getattr(request,'native_rbl_revision',None)):
+            raise EngineError('No verified applied RBL snapshot matches the native transaction')
+        if self._capture(value['revision'],value['zones'],deadline=deadline)!=value['proof']:
+            raise EngineError('Applied RBL runtime changed; explicit verification is required')
+        with self.store.locked() as directory:
+            if self._read(directory)!=value:raise Conflict('Applied RBL state changed during runtime verification')
+        record=value['record']
+        return Applied(Snapshot(record['policy'],record['keys'],value['revision']),
+                       value['proof']['files'][str(self.source)])
+
+    def status(self):
+        with self.store.locked() as directory:value=self._read(directory)
+        if value is None:return dict(state='not-applied',verified=False)
+        verified=False
+        if value['state']=='active':
+            try:
+                verified=self._capture(value['revision'],value['zones'],deadline=time.monotonic()+15)==value['proof']
+                with self.store.locked() as directory:verified=verified and self._read(directory)==value
+            except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):pass
+        return dict(state='review' if value['state']=='active' and not verified else value['state'],verified=verified,
+            revision=value['revision'],applied_at=value['applied_at'])

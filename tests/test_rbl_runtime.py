@@ -1,0 +1,190 @@
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from clamshield.errors import AccessDenied,ClamShieldError,Conflict,EngineError
+from clamshield.rbl_policy import draft
+from clamshield.rbl_runtime import RblRuntime
+from clamshield.rbl_settings import RblSettings
+from clamshield.rbl_sa import ZONES
+from test_rbl import DnsFixture,reply
+
+
+class FixtureRuntime(RblRuntime):
+    """External service observations are injected; private storage is real."""
+    def __init__(self,settings):
+        super().__init__(settings);self.captures=0;self.probes=0;self.during_probe=lambda:None
+        self.observed=dict(native=dict(active=True,pid=123,birth=456),owned=dict(pid=789,birth=101),
+            files={'fixture-config':'a'*64,str(self.source):'d'*64},
+            configuration={'native':'b'*64,'owned':{},'package':'fixture-1'},owned_policy='c'*64)
+    def _capture(self,*args,**kwargs):self.captures+=1;return deepcopy(self.observed)
+    def _probe(self,*args,**kwargs):self.probes+=1;self.during_probe()
+
+
+@unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
+class RuntimeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
+        self.root=Path(self.temp.name);self.root.chmod(0o700)
+        self.settings=SimpleNamespace(state=self.root);self.store=RblSettings(self.settings)
+        self.policy=draft({'spamrats-spam':{'spam':2}},fresh=False)
+        saved=self.store.initialize(self.policy);self.policy['lists']['spamrats-spam']['enabled']=True
+        self.saved=self.store.save(self.policy,expected_revision=saved['revision'],credentials={'spamrats':'first-key'})
+        self.runtime=FixtureRuntime(self.settings)
+        self.maps=patch('clamshield.rbl_runtime.inspect',return_value={'dns_query_blocked':dict.fromkeys(ZONES,1)})
+        self.maps.start();self.addCleanup(self.maps.stop)
+
+    def activate(self):return self.runtime.activate(expected_revision=self.saved['revision'],zones=[])
+    def request(self,**changes):
+        return SimpleNamespace(**(dict(peer_pid=os.getpid(),peer_start=1,native_rbl_revision=self.saved['revision'],
+            flags=1,authenticated_id='',remote_ip='8.8.8.8')|changes))
+
+    def test_saved_draft_is_not_applied_until_both_probes_and_capture_stability_pass(self):
+        self.assertEqual({'state':'not-applied','verified':False},self.runtime.status())
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        result=self.activate()
+        self.assertTrue(result['verified']);self.assertEqual(1,self.runtime.probes)
+        self.assertEqual(2,self.runtime.captures)
+        self.assertEqual(0o600,(self.root/'rbl-applied.json').stat().st_mode&0o777)
+        self.assertTrue(self.runtime.status()['verified'])
+        self.assertNotIn('first-key',str(result)+str(self.runtime.status()))
+
+    def test_later_save_preserves_frozen_keys_and_scores_in_applied_snapshot(self):
+        self.activate()
+        changed=deepcopy(self.policy);changed['lists']['spamrats-spam']['scores']['spam']=9
+        self.store.save(changed,expected_revision=self.saved['revision'],credentials={'spamrats':'replacement-key'})
+        snapshot=self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.38'])) as dns:
+            from test_rbl_subjects import evidence
+            result=snapshot.check(self.request(),evidence(revision=self.saved['revision'],producer_sha256='d'*64,domains=[]),
+                                  resolver=dns.resolver(),deadline=time.monotonic()+2)
+            self.assertEqual(2,result['score']);self.assertIn('.first-key.',dns.events[0][1])
+        self.assertNotIn('first-key',repr(snapshot)+json.dumps(result))
+
+    def test_draft_change_during_probe_aborts_compare_and_swap_without_publishing(self):
+        self.runtime.during_probe=lambda:self.store.save(self.policy,expected_revision=self.saved['revision'],credentials={'spamrats':'second-key'})
+        with self.assertRaises(Conflict):self.activate()
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+
+    def test_runtime_change_and_failed_probe_cannot_publish_active(self):
+        def changed():self.runtime.observed['owned']['birth']+=1
+        self.runtime.during_probe=changed
+        with self.assertRaises(Conflict):self.activate()
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+        def failed():raise EngineError('Unverified daemon')
+        self.runtime.during_probe=failed
+        with self.assertRaises(EngineError):self.activate()
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+
+    def test_later_allow_in_either_parsed_map_prevents_activation(self):
+        self.maps.stop()
+        for index in (0,1):
+            maps=[{'dns_query_blocked':dict.fromkeys(ZONES,1)} for _ in range(2)]
+            maps[index]['dns_query_blocked']['private-key.zen.dq.spamhaus.net']=0
+            with self.subTest(path=index),patch('clamshield.rbl_runtime.inspect',side_effect=maps),self.assertRaises(EngineError):self.activate()
+        self.assertEqual(0,self.runtime.probes)
+
+    def test_wrong_native_revision_or_unverified_peer_never_loads_a_snapshot(self):
+        self.activate();count=self.runtime.captures
+        for request,kind in ((self.request(native_rbl_revision='d'*64),EngineError),
+                             (self.request(native_rbl_revision=''),EngineError),(self.request(peer_pid=None),AccessDenied)):
+            with self.assertRaises(kind):self.runtime.load(request,deadline=time.monotonic()+2)
+        self.assertEqual(count,self.runtime.captures)
+
+    def test_runtime_drift_fails_without_retries_or_mutating_receipt(self):
+        self.activate();before=(self.root/'rbl-applied.json').read_bytes()
+        self.runtime.observed['files']['fixture-config']='f'*64
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertFalse(self.runtime.status()['verified'])
+        self.assertEqual(before,(self.root/'rbl-applied.json').read_bytes())
+        self.assertEqual(1,self.runtime.probes)
+
+    def test_explicit_suspend_during_verification_cannot_be_overwritten(self):
+        self.activate();self.runtime.during_probe=self.runtime.suspend
+        with self.assertRaises(Conflict):self.activate()
+        self.assertEqual('review',self.runtime.status()['state'])
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+
+    def test_unsafe_private_receipt_or_unknown_record_name_is_rejected(self):
+        self.activate();path=self.root/'rbl-applied.json';path.chmod(0o644)
+        with self.assertRaises(ClamShieldError):self.runtime.status()
+        path.chmod(0o600)
+        with self.store.locked() as directory:
+            with self.assertRaises(ClamShieldError):self.store._write_json(directory,'../other.json',{})
+
+    def test_real_verifier_does_not_adopt_absent_delegation_files_or_change_services(self):
+        runtime=RblRuntime(self.settings,config=self.root/'absent.cf')
+        with self.assertRaises((OSError,EngineError)):runtime.activate(expected_revision=self.saved['revision'],zones=[])
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+
+    def test_null_or_duplicate_private_records_are_not_treated_as_missing_defaults(self):
+        path=self.root/'rbl-applied.json';path.write_text('null');path.chmod(0o600)
+        with self.assertRaises(ClamShieldError):self.runtime.status()
+        path=self.root/'rbl-settings.json';path.write_text('null')
+        with self.assertRaises(ClamShieldError):self.store.initialize(self.policy)
+        self.assertEqual('null',path.read_text())
+        path.write_text('{"schema":1,"schema":2}')
+        with self.assertRaises(ClamShieldError):self.store.read()
+
+    def probe_reports(self,native_change=None,owned_change=None):
+        from test_rbl_subjects import evidence
+        from clamshield.mail_bridge import validate_snapshot
+        revision=self.saved['revision'];marker='CLAMSHIELD_RBL_READY_'+revision[:16]
+        metadata=evidence(revision=revision,producer_sha256='d'*64,domains=[])
+        native=dict(report=marker,rbl_subjects=deepcopy(metadata))
+        owned=dict(symbols=[marker,'CLAMSHIELD_CONFIG_'+('c'*16)],rbl_subjects=deepcopy(metadata),_peer={'pid':123,'birth':456})
+        if native_change:native_change(native)
+        if owned_change:owned_change(owned)
+        seen=[]
+        def scan(report):
+            def receive(fd,**kwargs):
+                validate_snapshot(fd);seen.append(fd)
+                self.assertIn(('X-ClamShield-RBL-Probe: '+revision).encode(),os.pread(fd,4096,0))
+                return report
+            return receive
+        real=RblRuntime(self.settings)
+        with patch('clamshield.native_spam_client.NativeSpamAssassin.scan',side_effect=scan(native)), \
+             patch('clamshield.mail_scanners.SpamAssassin.scan',side_effect=scan(owned)), \
+             patch('clamshield.spamassassin_binding.process',return_value={}), \
+             patch('clamshield.spamassassin.SpamAssassinControls.verify_contributions'):
+            real._probe(revision,self.runtime.observed,deadline=time.monotonic()+2)
+        self.assertEqual(2,len(seen))
+        with self.assertRaises(OSError):os.fstat(seen[0])
+
+    def test_real_probe_logic_requires_both_sources_and_the_owned_configuration_canary(self):
+        self.probe_reports()
+        for field,change in (('native',lambda report:report['rbl_subjects'].update(producer_sha256='f'*64)),
+                            ('owned',lambda report:report['rbl_subjects'].update(revision='f'*64)),
+                            ('owned',lambda report:report['symbols'].pop()),
+                            ('native',lambda report:report.update(report='No canary'))):
+            with self.subTest(field=field),self.assertRaises((ClamShieldError,EngineError)):
+                self.probe_reports(change if field=='native' else None,change if field=='owned' else None)
+
+    def test_incomplete_probe_never_proves_runtime_readiness(self):
+        def incomplete(report):report['rbl_subjects'].update(complete=False,reason='parser-incomplete')
+        with self.assertRaises(EngineError):self.probe_reports(owned_change=incomplete)
+
+    def test_native_delegation_cannot_omit_a_managed_list_or_hide_an_expression(self):
+        path=self.root/'dnsbl.conf';path.write_text('private-key.zen.dq.spamhaus.net!=127.255.255.252\ncustom.example\n')
+        runtime=RblRuntime(self.settings,native_list=path)
+        self.assertEqual(64,len(runtime._native_zones(['private-key.zen.dq.spamhaus.net'])))
+        with self.assertRaises(EngineError):runtime._native_zones([])
+        path.write_text('${lookup{private-key}lsearch{/private/file}}\n')
+        with self.assertRaises(EngineError):runtime._native_zones([])
+
+    def test_transition_beginning_during_runtime_capture_cannot_load_a_snapshot(self):
+        self.activate();capture=self.runtime._capture
+        def suspended(*args,**kwargs):
+            observed=capture(*args,**kwargs);self.runtime.suspend();return observed
+        self.runtime._capture=suspended
+        with self.assertRaises(Conflict):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+        self.assertFalse(self.runtime.status()['verified'])
+
+
+if __name__=='__main__':unittest.main()

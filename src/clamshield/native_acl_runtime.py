@@ -70,7 +70,8 @@ def clear_policy():
     POLICY.unlink()
 
 
-def prepare(*,rbl_zones=(),rbl_revision=None):
+def candidate(*,rbl_zones=(),rbl_revision=None):
+    """Render without publishing, for transition preparation/runtime binding."""
     verify_selector();trusted(RUNTIME,directory=True)
     native=SOURCE if SOURCE.exists() or SOURCE.is_symlink() else BASE
     trusted(native)
@@ -84,10 +85,17 @@ def prepare(*,rbl_zones=(),rbl_revision=None):
     # timed-out helper cannot leave delegated ACLs with no local_scan adapter.
     content=render(source.replace(include,'local_scan_path = /opt/clamshield-mail/local_scan.so\n'),
                    rbl_zones=rbl_zones,rbl_revision=rbl_revision)
+    if sha(native)!=before:raise Conflict('Native configuration changed during ACL preparation')
+    return dict(content=content,native_path=native,native_sha256=before)
+
+
+def prepare(*,rbl_zones=(),rbl_revision=None):
+    rendered=candidate(rbl_zones=rbl_zones,rbl_revision=rbl_revision)
+    content,native,before=rendered['content'],rendered['native_path'],rendered['native_sha256']
     # Never expose an unparsed candidate to ordinary Exim processes.
     with tempfile.TemporaryDirectory(prefix='.policy-check-',dir=RUNTIME) as folder:
-        candidate=Path(folder)/'candidate.conf';write(candidate,content,0o600)
-        bounded(['/usr/sbin/exim4','-C',str(candidate),'-bV'],timeout=5)
+        candidate_path=Path(folder)/'candidate.conf';write(candidate_path,content,0o600)
+        bounded(['/usr/sbin/exim4','-C',str(candidate_path),'-bV'],timeout=5)
         if sha(native)!=before:raise Conflict('Native configuration changed during ACL preparation')
         verify_selector();write(POLICY,content,0o644)
     return {'native_sha256':before,'policy_sha256':sha(POLICY)}

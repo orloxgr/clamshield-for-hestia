@@ -82,8 +82,17 @@ class RblSettings:
             os.close(parent)
 
     def _read(self, directory):
+        value=self._read_json(directory,'rbl-settings.json')
+        if value is None:return None
+        try:return validate_record(value)
+        except (ValueError,TypeError,KeyError,RecursionError):
+            raise ClamShieldError('Invalid private RBL settings') from None
+
+    def _read_json(self,directory,filename):
+        if filename not in ('rbl-settings.json','rbl-applied.json'):
+            raise ClamShieldError('Invalid private RBL record name')
         try:
-            fd = os.open('rbl-settings.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                          dir_fd=directory)
         except FileNotFoundError:
             return None
@@ -94,7 +103,15 @@ class RblSettings:
             if len(content) > LIMIT:
                 raise ClamShieldError('RBL settings exceed storage limit')
             try:
-                return validate_record(json.loads(content))
+                def unique(pairs):
+                    result={}
+                    for key,value in pairs:
+                        if key in result:raise ValueError('Duplicate private field')
+                        result[key]=value
+                    return result
+                value=json.loads(content,object_pairs_hook=unique)
+                if not isinstance(value,dict):raise ValueError('Invalid private record')
+                return value
             except (ValueError, TypeError, KeyError, RecursionError):
                 raise ClamShieldError('Invalid private RBL settings') from None
         finally:
@@ -102,7 +119,13 @@ class RblSettings:
 
     @staticmethod
     def _write(directory, record):
-        content = json.dumps(record, sort_keys=True, separators=(',', ':')).encode()
+        RblSettings._write_json(directory,'rbl-settings.json',record)
+
+    @staticmethod
+    def _write_json(directory,filename,record):
+        if filename not in ('rbl-settings.json','rbl-applied.json'):
+            raise ClamShieldError('Invalid private RBL record name')
+        content = json.dumps(record, sort_keys=True, separators=(',', ':'),allow_nan=False).encode()
         if len(content) > LIMIT:
             raise ClamShieldError('RBL settings exceed storage limit')
         name = '.rbl-' + secrets.token_hex(16)
@@ -113,7 +136,7 @@ class RblSettings:
                 stream.write(content)
                 stream.flush()
                 os.fsync(fd)
-            os.rename(name, 'rbl-settings.json', src_dir_fd=directory, dst_dir_fd=directory)
+            os.rename(name, filename, src_dir_fd=directory, dst_dir_fd=directory)
             os.fsync(directory)
         finally:
             os.close(fd)
