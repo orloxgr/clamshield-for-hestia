@@ -76,8 +76,10 @@
  function render(){
   dirty=false;
   const runtime=$('cs-rbl-runtime');runtime.replaceChildren();
-  paragraph(runtime,'Applied runtime: '+state.runtime.state+' · '+(state.runtime.verified?'Verified':'Not verified'));
-  if(state.draft)paragraph(runtime,'Saved draft: '+(state.runtime.revision===state.draft.revision?'Same revision as applied runtime':'Not applied to the current runtime'));
+  const hasApplied=['active','review'].includes(state.runtime.state);
+  paragraph(runtime,hasApplied?'Applied runtime: '+state.runtime.state+' · '+(state.runtime.verified?'Verified':'Not verified'):
+   'RBL runtime: '+({'restored':'Previous handling restored','not-applied':'New setup not applied'}[state.runtime.state]||state.runtime.state));
+  if(state.draft)paragraph(runtime,'Saved draft: '+(hasApplied&&state.runtime.revision===state.draft.revision?'Same revision as applied runtime':'Not applied to the current runtime'));
   paragraph(runtime,state.activation_note);
   renderLegacy();renderTransition();const draft=state.draft;form.hidden=!draft;$('cs-rbl-create').hidden=!!draft;
   $('cs-rbl-key-review').hidden=!draft;$('cs-rbl-key-review-result').replaceChildren();
@@ -150,9 +152,10 @@
   const current=state.transition||{},task=current.latest;
   const verification=current.verification;
   if(verification&&verification.state!=='not-requested'){
-   paragraph(target,'Runtime verification: '+verification.message+' · '+date(verification.finished||verification.started||verification.requested)+
-    (verification.revision===state.runtime.revision?'':' · Earlier applied revision'));
-   if(verification.state==='review'&&verification.revision===state.runtime.revision){
+   const currentVerification=['active','review'].includes(state.runtime.state)&&verification.revision===state.runtime.revision;
+   paragraph(target,currentVerification?'Runtime verification: '+verification.message+' · '+date(verification.finished||verification.started||verification.requested):
+    'Previous setup verification: '+verification.state+' · '+date(verification.finished||verification.started||verification.requested)+' · Not for the current runtime');
+   if(verification.state==='review'&&currentVerification){
     const retry=node('button','Verify existing applied setup',{type:'button',className:'button',disabled:!!current.pending});
     retry.addEventListener('click',()=>run(retry,()=>transition('rbl-reverify',{revision:verification.revision,review_token:verification.token})));target.append(retry);
     paragraph(target,'This verifies the previously applied choices and keeps the saved draft unchanged. It does not activate new providers or repeat a provider access test.');
