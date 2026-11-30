@@ -1,4 +1,5 @@
 import base64
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -149,6 +150,14 @@ class IntegrationTests(unittest.TestCase):
     def setUp(self):
         verification=patch('clamshield.rbl_verification.RblVerification')
         verification.start().return_value.once.return_value=None;self.addCleanup(verification.stop)
+        # These legacy controller fixtures do not own an applied RBL profile.
+        # Never discover a host's installed SA delegation files through the
+        # new optional transition dependency and try to restore them.
+        rbl_patch=patch('clamshield.mail_integration.RblTransition')
+        rbl=rbl_patch.start().return_value;self.addCleanup(rbl_patch.stop)
+        rbl.read.return_value=None;rbl.runtime.required.return_value=False
+        rbl.locked.side_effect=lambda:nullcontext()
+        rbl.restore.side_effect=AssertionError('Legacy fixture cannot restore installed RBL files')
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         root=Path(self.temp.name)
         self.library=root/'owned-mail/local_scan.so';self.library.parent.mkdir()

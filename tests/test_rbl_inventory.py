@@ -1,9 +1,15 @@
 from copy import deepcopy
 import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
+from unittest.mock import patch
 
 from clamshield.errors import ClamShieldError
-from clamshield.rbl_inventory import exim_lists,identify,proposal,summarize
+from clamshield.rbl_inventory import exim_lists,identify,inspect,proposal,summarize
 
 
 def rule(name,scores=None,*,rbl=None,uri=None,flags='',dependencies=None,meta=None):
@@ -16,6 +22,24 @@ def catalog(*rules,**changes):
 
 
 class InventoryTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='posix' and getattr(os,'geteuid',lambda:1)()==0 and
+        shutil.which('setpriv') and shutil.which('perl'),'Guarded root privilege boundary')
+    def test_parser_can_run_unprivileged_from_a_private_root_checkout(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);root.chmod(0o700)
+            (root/'tools').mkdir();(root/'src/clamshield').mkdir(parents=True)
+            helper=root/'tools/rbl-inventory.pl'
+            helper.write_text('use strict; die "wrong identity" unless getpwuid($<) eq "debian-spamd";\n'+
+                'print <<\'RESULT\';\n'+json.dumps(catalog())+'\nRESULT\n')
+            helper.chmod(0o600)
+            denied=subprocess.run(['/usr/bin/setpriv','--reuid=debian-spamd','--regid=debian-spamd',
+                '--init-groups','--no-new-privs','/usr/bin/perl',str(helper),'native'],capture_output=True,timeout=5)
+            self.assertNotEqual(0,denied.returncode)
+            with patch('clamshield.rbl_inventory.__file__',str(root/'src/clamshield/rbl_inventory.py')):
+                self.assertEqual(catalog(),inspect('native'))
+            self.assertEqual(0o700,root.stat().st_mode&0o777)
+            self.assertEqual(0o600,helper.stat().st_mode&0o777)
+
     def test_standard_spamcop_txt_has_an_explicit_a_migration_with_all_installed_scores(self):
         value=catalog(rule('SPAMCOP',[0,1.246,0,1.347],rbl=['check_rbl_txt',['spamcop','bl.spamcop.net.','(?i:spamcop)']]))
         result=summarize(value)['lists']['spamcop'];row=result['rules'][0]

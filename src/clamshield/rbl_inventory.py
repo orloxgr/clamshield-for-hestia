@@ -346,7 +346,21 @@ def inspect(mode, *, path=None,deadline=None):
     if os.geteuid()!=0:raise EngineError('RBL inventory requires the root bridge')
     if mode not in ('native','owned') or (mode=='native') != (path is None):
         raise ClamShieldError('Invalid RBL inventory scope')
-    helper=Path(__file__).resolve().parents[2]/'tools/rbl-inventory.pl';trusted(helper)
+    helper=Path(__file__).resolve().parents[2]/'tools/rbl-inventory.pl';info=trusted(helper)
+    # Root installers may run from a private checkout. Pass the bounded trusted
+    # program through stdin after demotion instead of making its ancestors
+    # traversable by the scanner account or running the parser as root.
+    if info.st_size>65536:raise EngineError('RBL inventory helper exceeds its limit')
+    fields=('st_dev','st_ino','st_uid','st_gid','st_mode','st_nlink','st_size','st_mtime_ns','st_ctime_ns')
+    expected=tuple(getattr(info,name) for name in fields)
+    fd=os.open(helper,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        if tuple(getattr(os.fstat(fd),name) for name in fields)!=expected:raise EngineError('RBL inventory helper changed')
+        with os.fdopen(fd,'rb',closefd=False) as stream:source=stream.read(65537)
+        if len(source)!=info.st_size or tuple(getattr(os.fstat(fd),name) for name in fields)!=expected:
+            raise EngineError('RBL inventory helper changed')
+    finally:os.close(fd)
+    if tuple(getattr(trusted(helper),name) for name in fields)!=expected:raise EngineError('RBL inventory helper changed')
     arguments=[mode]
     if path is not None:
         path=Path(path)
@@ -355,7 +369,8 @@ def inspect(mode, *, path=None,deadline=None):
         trusted(path);arguments.append(str(path))
     from .mail_scanners import _remaining
     result=bounded(['/usr/bin/setpriv','--reuid=debian-spamd','--regid=debian-spamd',
-        '--init-groups','--no-new-privs','/usr/bin/perl',str(helper),*arguments],timeout=min(40,_remaining(deadline)) if deadline is not None else 40)
+        '--init-groups','--no-new-privs','/usr/bin/perl','-',*arguments],data=source,
+        timeout=min(40,_remaining(deadline)) if deadline is not None else 40)
     if len(result.stdout)>4*1024**2:raise EngineError('Parsed RBL inventory exceeds its limit')
     try:return _validate(json.loads(result.stdout))
     except (ValueError,TypeError,RecursionError):raise EngineError('Invalid parsed RBL inventory') from None

@@ -1,4 +1,5 @@
 import argparse
+from contextlib import nullcontext
 import hashlib
 import os
 from pathlib import Path
@@ -19,6 +20,11 @@ from clamshield.native_acl_runtime import selector_text
 @unittest.skipUnless(sys.platform=='linux','Protected native Exim file identities')
 class MailStartupTests(unittest.TestCase):
     def setUp(self):
+        # RBL startup has its own private-controller tests. This legacy hook
+        # fixture must not consult installed SA delegation on the test host.
+        rbl_patch=patch('clamshield.rbl_startup.RblStartup')
+        rbl_patch.start().return_value.guarded.side_effect=lambda:nullcontext(None)
+        self.addCleanup(rbl_patch.stop)
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup);self.root=Path(temp.name)
         self.runtime=self.root/'runtime';self.runtime.mkdir(mode=0o755)
         self.include=self.runtime/'hook.conf'
