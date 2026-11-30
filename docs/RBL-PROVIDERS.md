@@ -20,8 +20,10 @@ Use the more specific current terms if marketing text or old instructions confli
 ## Confirmed public/key modes eligible for implementation
 
 The compact core is SpamRATS, Spamhaus ZEN/DBL and DNSWL. Public alternatives
-below are optional, not an instruction to enable all providers. Final default
-order/weights still need review and installed evidence. No default changes now.
+below are optional, not an instruction to enable all providers. The user approved
+PSBL-only fresh-install defaults, preserved installed category scores and SpamRATS
+Spam +2. Initial multi-list priority still needs review; runtime activation and
+installed acceptance remain outstanding. See `RBL-IMPLEMENTATION.md`.
 
 | Provider/list | Exact mode/endpoint | Required input | Limits and scope |
 | --- | --- | --- | --- |
@@ -102,7 +104,12 @@ Sources: [official integration](https://www.spamhaus.com/data-access/spamassassi
 - IADB receiver queries/transfers are free according to ISIPP. Paying to certify
   a sender is separate from a recipient using its reputation data. Do not multiply
   score contributions by the number of returned attributes.
-  [Operator query instructions](https://www.isipp.com/for-isps/iadb-query/).
+  [Operator query instructions](https://www.isipp.com/for-isps/iadb-query/),
+  [complete attribute table](https://www.isipp.com/for-isps/about-the-codes/list-of-codes/).
+  The full table includes neutral/undesirable and deprecated attributes as well as
+  favorable ones. Presence of an attribute must not automatically confer trust.
+  The page's example spells a vouched record differently from its table; do not
+  silently accept that inconsistent example as another favorable response code.
 
 ## Not in the approved initial connector catalog
 

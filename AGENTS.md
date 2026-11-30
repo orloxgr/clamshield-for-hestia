@@ -136,8 +136,14 @@ when the user says that the conversation is discussion only.
   exact response-code handling and actual guarded-lab proof. Verify that a later
   provider receives no query after a positive, negative/error advances correctly,
   a match is scored once and selected mail delivery survives provider failures.
-- Existing settings are preserved during this documentation task. Changes to
-  defaults, scores, priority and migration must be reviewable before implementation.
+- Preserve installed category scores. Within the first matched IP blocklist,
+  count the greatest applicable category score once. SpamRATS Spam starts at +2;
+  Dyna/NoPtr start disabled. Do not replace installed scores with a uniform preset.
+- New installations start with PSBL alone. Other lists start disabled; keyed lists
+  require a configured authorized key and access validation. Updates preserve the
+  legacy path until explicit Apply new RBL setup; never reset saved choices.
+- Priority remains visible and deterministic; review the concrete initial order
+  before activation. Later stronger matches are intentionally not queried.
 
 ## Website review, WordPress and action safety
 
