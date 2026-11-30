@@ -31,6 +31,9 @@ class NativeAclRuntimeTests(unittest.TestCase):
                 result=prepare(rbl_zones=['zen.spamhaus.org'],rbl_revision='a'*64)
                 render_candidate.assert_called_once_with(rbl_zones=['zen.spamhaus.org'],rbl_revision='a'*64)
             self.assertEqual('new reviewed policy',target.read_text())
+            import pwd
+            self.assertEqual(0o640,target.stat().st_mode&0o777)
+            self.assertEqual(pwd.getpwnam('Debian-exim').pw_gid,target.stat().st_gid)
             self.assertEqual(sha(target),result['policy_sha256'])
             rendered['content']='invalid replacement'
             with patch('clamshield.native_acl_runtime.RUNTIME',root),patch('clamshield.native_acl_runtime.POLICY',target), \

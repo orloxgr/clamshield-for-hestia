@@ -13,13 +13,14 @@ def sync_directory(path):
         os.close(fd)
 
 
-def write(path, content, mode=0o600):
+def write(path, content, mode=0o600, *, group=None):
     path = Path(path)
     if path.is_symlink() or path.parent.resolve() != path.parent:
         raise ValueError('Unexpected addon storage path')
     fd, name = tempfile.mkstemp(prefix='.clamshield-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
+            if group is not None:os.fchown(stream.fileno(),-1,group)
             stream.write(content.encode() if isinstance(content, str) else content)
             stream.flush()
             os.fsync(stream.fileno())

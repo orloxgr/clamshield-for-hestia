@@ -17,6 +17,7 @@ from .rbl_policy import KEY_PROVIDERS, validate, validate_keys
 
 
 LIMIT = 65536
+PRIVATE_LIMITS={'rbl-settings.json':LIMIT,'rbl-applied.json':LIMIT,'rbl-transition.json':262144}
 
 
 def validate_record(record):
@@ -89,7 +90,7 @@ class RblSettings:
             raise ClamShieldError('Invalid private RBL settings') from None
 
     def _read_json(self,directory,filename):
-        if filename not in ('rbl-settings.json','rbl-applied.json'):
+        if filename not in PRIVATE_LIMITS:
             raise ClamShieldError('Invalid private RBL record name')
         try:
             fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -99,8 +100,8 @@ class RblSettings:
         try:
             self._trusted(os.fstat(fd))
             with os.fdopen(fd, 'rb', closefd=False) as stream:
-                content = stream.read(LIMIT + 1)
-            if len(content) > LIMIT:
+                content = stream.read(PRIVATE_LIMITS[filename] + 1)
+            if len(content) > PRIVATE_LIMITS[filename]:
                 raise ClamShieldError('RBL settings exceed storage limit')
             try:
                 def unique(pairs):
@@ -123,10 +124,10 @@ class RblSettings:
 
     @staticmethod
     def _write_json(directory,filename,record):
-        if filename not in ('rbl-settings.json','rbl-applied.json'):
+        if filename not in PRIVATE_LIMITS:
             raise ClamShieldError('Invalid private RBL record name')
         content = json.dumps(record, sort_keys=True, separators=(',', ':'),allow_nan=False).encode()
-        if len(content) > LIMIT:
+        if len(content) > PRIVATE_LIMITS[filename]:
             raise ClamShieldError('RBL settings exceed storage limit')
         name = '.rbl-' + secrets.token_hex(16)
         fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,

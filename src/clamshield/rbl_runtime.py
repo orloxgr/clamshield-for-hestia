@@ -76,7 +76,7 @@ class RblRuntime:
 
     def _read(self,directory):return receipt(self.store._read_json(directory,FILENAME))
 
-    def _native_zones(self,zones):
+    def native_lists(self):
         from .mail_adapter import trusted
         info=trusted(self.native_list)
         if info.st_size>65536:raise EngineError('Native DNSBL list exceeds its limit')
@@ -91,9 +91,13 @@ class RblRuntime:
         if len(raw)>65536:raise EngineError('Native DNSBL list exceeds its limit')
         try:preview,expected=exim_lists(raw.decode('utf-8'))
         except UnicodeError:raise EngineError('Invalid native DNSBL list encoding') from None
-        if preview['review_required'] or sorted(zones)!=list(expected):
+        return preview,list(expected),hashlib.sha256(raw).hexdigest()
+
+    def _native_zones(self,zones):
+        preview,expected,digest=self.native_lists()
+        if preview['review_required'] or sorted(zones)!=expected:
             raise EngineError('Native DNSBL delegation is incomplete or requires review')
-        return hashlib.sha256(raw).hexdigest()
+        return digest
 
     def _capture(self,revision,zones,*,deadline):
         from .mail_adapter import bounded,sha,trusted
@@ -113,6 +117,9 @@ class RblRuntime:
         if not self.config.read_text().startswith(MARKER) or sha(self.plugin)!=sha(self.source):
             raise EngineError('RBL delegation source binding changed')
         candidate=acl.candidate(rbl_zones=zones,rbl_revision=revision)
+        policy_info=trusted(acl.POLICY)
+        if policy_info.st_mode&0o007 or policy_info.st_gid!=pwd.getpwnam('Debian-exim').pw_gid:
+            raise EngineError('Delegated native policy is not private to Exim')
         if sha(acl.POLICY)!=hashlib.sha256(candidate['content'].encode()).hexdigest():
             raise EngineError('Native ACL has not loaded the reviewed RBL delegation')
         native=NativeSpamSafety(self.settings);service=native.service()
@@ -204,6 +211,13 @@ class RblRuntime:
             value=self._read(directory)
             if value is not None:
                 value=dict(value,state='review');self.store._write_json(directory,FILENAME,value)
+
+    def retire(self):
+        """Controller acknowledgement after owned delegation has been removed."""
+        with self.store.locked() as directory:
+            value=self._read(directory)
+            if value is not None:
+                value=dict(value,state='restored');self.store._write_json(directory,FILENAME,value)
 
     def load(self,request,*,deadline):
         if (type(getattr(request,'peer_pid',None)) is not int or request.peer_pid<1 or

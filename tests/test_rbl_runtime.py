@@ -186,5 +186,11 @@ class RuntimeTests(unittest.TestCase):
         with self.assertRaises(Conflict):self.runtime.load(self.request(),deadline=time.monotonic()+2)
         self.assertFalse(self.runtime.status()['verified'])
 
+    def test_retirement_preserves_saved_choices_and_cannot_load_a_runtime_snapshot(self):
+        self.activate();saved=self.store.read();self.runtime.retire()
+        self.assertEqual('restored',self.runtime.status()['state'])
+        self.assertEqual(saved,self.store.read())
+        with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+
 
 if __name__=='__main__':unittest.main()

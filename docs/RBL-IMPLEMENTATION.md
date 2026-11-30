@@ -350,3 +350,62 @@ Still required by the complete goal: owned transition/restore receipts, migratio
 resolution/key adoption, controller/broker/lifecycle integration, root-authorized
 Settings/RBLs, access/health controls and positive installed SMTP/UI/update/removal
 acceptance. The broker's unverified-delegation fallback has not been removed.
+
+## Owned transition controller — 2026-11-30
+
+`rbl_transition.RblTransition` adds an internal Prepare/Apply/Restore transaction.
+Prepare freezes a review token, draft revision, source/configuration stamps and
+ownership identities; it does not change running services or active files. Apply
+rechecks that exact plan, writes only owned plugin/delegation/derived-policy files,
+validates both parsed DNS maps, restarts each scanner once, signals the existing
+Exim service and invokes the applied-runtime verifier. A verified unchanged Apply
+does not restart services. This is not yet exposed as a public/root application
+action; provider-access gates, authorization and mail/lifecycle wiring remain
+required before activation is offered.
+
+Preparation checks candidate size limits and runs the installed Exim parser on a
+private candidate before any global publication. Native input is rechecked before
+policy publication, so a later native change stops instead of replaying old input.
+
+The third private record, `rbl-transition.json`, has a fixed name and bounded
+256 KiB journal. It contains no native configuration body or arbitrary mutation
+target. Existing foreign targets and later administrator edits are refused.
+Mutation uses the existing Linux no-replace rename primitive: a displaced entry
+is preserved under a recorded capture name before validating its inode/content,
+and publication cannot replace an entry appearing concurrently. Interrupted writes
+can be observed or the known captured inode returned without replaying Apply.
+Unrecognized captured entries remain for review. Unknown service-action outcomes
+stop; failed Restore intent is not automatically retried. More recovery UI and
+authoritative service-action reconciliation remain to be integrated.
+
+Restore derives the current native policy instead of replaying an old template,
+removes only matching owned files, retires the applied receipt and keeps saved
+provider choices. Original native-policy permissions/group are retained. Canceling
+an unapplied review does not restart anything. Both the delegation CF and RBL
+native policy are private to their respective mail-service group (0640), because
+generated deny/filter expressions can contain pre-existing keyed DNS labels.
+Atomic writes support assigning the mail group before publication; other callers
+retain their previous behavior. Runtime verification rejects a public delegated
+policy.
+
+The guarded current-source subset passes 265 tests without skips. Seventeen
+transaction tests use real root-owned files, no-replace renames and private
+journals with explicitly injected service/probe observations. They cover Apply
+ordering, restore from current native input, unchanged/canceled actions, stale
+reviews, foreign/symlink/hardlink/replaced targets, a file appearing at publication,
+a modified displaced entry, interrupted replacement/deletion, permissions and
+failure-without-retry behavior. No installed scanner restart or Exim signal was
+performed by these tests. Existing packet/MIME/Exim and inventory proofs pass.
+
+Read-only preparation against the actual lab refused its older policy. Its
+installed renderer bytes exactly match main `672912f`, and that renderer reproduces
+the installed policy byte-for-byte. The controller did not adopt or replace it.
+A private current-source policy candidate then passed real Prepare against the
+same read-only lab configuration, leaving global files and services unchanged.
+This proves source-aware preparation, not installed Apply/Restore acceptance.
+
+Still required: root actions/UI, access/health and eligibility gates, unresolved
+migration cases/key adoption, controller/broker and startup/update/removal wiring,
+uncertain-action recovery flow and positive installed dual-daemon/SMTP/UI/lifecycle
+acceptance. The complete goal remains active; the temporary broker fallback stays
+until those bindings are ready and proved.

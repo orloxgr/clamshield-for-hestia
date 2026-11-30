@@ -1,5 +1,6 @@
 """Owned default selector and derived ACL copy; native sources remain untouched."""
 from pathlib import Path
+import pwd
 import re
 import tempfile
 
@@ -97,5 +98,7 @@ def prepare(*,rbl_zones=(),rbl_revision=None):
         candidate_path=Path(folder)/'candidate.conf';write(candidate_path,content,0o600)
         bounded(['/usr/sbin/exim4','-C',str(candidate_path),'-bV'],timeout=5)
         if sha(native)!=before:raise Conflict('Native configuration changed during ACL preparation')
-        verify_selector();write(POLICY,content,0o644)
+        verify_selector()
+        if rbl_revision is None:write(POLICY,content,0o644)
+        else:write(POLICY,content,0o640,group=pwd.getpwnam('Debian-exim').pw_gid)
     return {'native_sha256':before,'policy_sha256':sha(POLICY)}
