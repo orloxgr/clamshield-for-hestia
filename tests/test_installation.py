@@ -490,3 +490,14 @@ time.sleep(60)
         with patch('clamshield.signatures.Signatures',return_value=manager):
             result=self.installation.migrate_signatures()
         self.assertEqual('generation-legacy',result['previous']);self.assertEqual('generation-new',result['generation'])
+
+    def test_rbl_handover_uses_only_the_current_published_release_producer(self):
+        with patch('clamshield.rbl_upgrade.RblUpgrade') as upgrade:
+            upgrade.return_value.run.return_value={'retained':True}
+            self.assertEqual({'retained':True},self.installation.upgrade_rbl(self.release))
+            upgrade.assert_called_once_with(self.settings,self.release/'tools/rbl-subjects.pm')
+            upgrade.return_value.run.assert_called_once()
+            upgrade.reset_mock()
+            self.installation.target.unlink();self.installation.target.symlink_to(self.root/'foreign')
+            with self.assertRaises(Conflict):self.installation.upgrade_rbl(self.release)
+            upgrade.assert_not_called()

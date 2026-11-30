@@ -333,17 +333,20 @@ class RblRuntime:
         raw={'native':inspect('native'),'owned':inspect('owned',path=SpamAssassinControls(self.settings).active)}
         for scope,catalog in raw.items():
             verify(catalog['dns_query_blocked'])
-            if frozen:
-                from .rbl_transition import RblTransition
-                if Replay(catalog).plan!=plans[scope].plan:
-                    raise Conflict('Dependent RBL rules changed; review the new source before applying')
-                if catalog['skip_uribl_checks'] and any(row['enabled'] for row in uri[scope].plan['rules'].values()):
-                    raise Conflict('Administrator URI opt-out changed; review the new source')
-                RblTransition.uri_baseline(catalog,uri[scope])
+            if frozen:self.validate_frozen(catalog,plans[scope],uri[scope])
         self._probe(revision,before,deadline=deadline,replay=plans,uri=uri)
         if self.bound_capture(revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)!=before:
             raise Conflict('RBL runtime changed during activation proof')
         return before
+
+    @staticmethod
+    def validate_frozen(catalog,replay,uri):
+        from .rbl_transition import RblTransition
+        if Replay(catalog).plan!=replay.plan:
+            raise Conflict('Dependent RBL rules changed; review the new source before applying')
+        if catalog['skip_uribl_checks'] and any(row['enabled'] for row in uri.plan['rules'].values()):
+            raise Conflict('Administrator URI opt-out changed; review the new source')
+        RblTransition.uri_baseline(catalog,uri)
 
     def reverify(self,*,expected_revision,expected_binding,authorize=None):
         """Re-attest only the existing frozen selection; never apply a draft.

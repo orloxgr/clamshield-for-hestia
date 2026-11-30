@@ -542,6 +542,16 @@ retry for that same applied revision. Changed source rules or ownership require
 review rather than adoption. Until verification succeeds, affected RBL coverage
 remains incomplete and a ClamShield check failure does not block native delivery.
 
+The root installer retains an already applied RBL selection when publishing new
+code. If its owned producer or delegation configuration changes, it publishes
+those controlled files and restarts the two spam scanners before the existing
+mail refresh regenerates the native policy. The newer saved draft, provider keys
+and category scores stay unchanged. Identical producer/configuration bytes do
+not cause another RBL scanner restart. Unknown ownership, changed rule predicates
+or a stopped/interrupted service transition stop the handover for review; rerunning
+the installer does not replay an uncertain RBL restart. Subsequent local runtime
+verification remains separate from provider access tests and explicit draft Apply.
+
 DNS query observations come from verified message scans. Provider-blocked replies
 and resolver error replies appear separately; neither adds administrative spam
 points. Resolver errors are observed passively from SpamAssassin 4.x's existing

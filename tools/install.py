@@ -237,6 +237,8 @@ def install(args,lifecycle):
     progress.stage('[8/10] Checking scanning-data compatibility and archive coverage')
     lifecycle.migrate_signatures()
     lifecycle.migrate_website_coverage()
+    progress.stage('Retaining the applied RBL setup across the code update')
+    lifecycle.upgrade_rbl(release)
     from clamshield.native_integration import NativeIntegration
     progress.stage('Connecting website and email scanning to native ClamAV')
     NativeIntegration(Settings()).connect()

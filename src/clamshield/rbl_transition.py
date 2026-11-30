@@ -73,7 +73,7 @@ class RblTransition:
                 not isinstance(value.get('expected'),dict) or set(value['expected'])!={str(path) for path in self.paths} or
                 not isinstance(value.get('phase'),str) or value.get('phase') not in {'prepared','write-plugin','write-config','write-policy','native-restart-intent',
                     'native-restarted','owned-restart-intent','owned-restarted','exim-reload-intent','exim-reloaded','verifying','complete'} or
-                value.get('action') not in (None,'apply','restore')):
+                value.get('action') not in (None,'apply','restore','upgrade')):
             raise EngineError('Invalid RBL ownership receipt')
         for item in value['expected'].values():
             if item is None:continue

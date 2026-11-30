@@ -334,6 +334,14 @@ class Installation:
         value=dict(owner='clamshield',schema=1,phase='installed',release=str(release),files=files,updated=time.time())
         write_json(self.manifest,value);return value
 
+    def upgrade_rbl(self,release):
+        """Use the published release's producer while retaining applied choices."""
+        release=Path(release);self.code(release)
+        if not self.target.is_symlink() or self.target.resolve()!=release:
+            raise Conflict('RBL producer handover requires the published code generation')
+        from .rbl_upgrade import RblUpgrade
+        return RblUpgrade(self.settings,release/'tools/rbl-subjects.pm').run()
+
     def inventory(self,*,allow_legacy=False):
         value=self.read(self.manifest)
         required=set(map(str,self.files()))-{str(self.at('/etc/apparmor.d')/name) for name in PROFILES}
