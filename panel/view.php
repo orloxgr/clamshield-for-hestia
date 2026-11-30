@@ -109,6 +109,7 @@ $cs_label=static fn($row)=>($cs_global?($row['owner']??$data['context']['owner']
 <?php endif ?>
 <?php require __DIR__.'/mail.php'; ?>
 <?php require __DIR__.'/spamassassin.php'; ?>
+<?php require __DIR__.'/rbls.php'; ?>
 <?php require __DIR__.'/resources.php'; ?>
 <?php require __DIR__.'/remediation.php'; ?>
 <?php require __DIR__.'/permissions.php'; require __DIR__.'/yara_settings.php'; require __DIR__.'/support.php'; ?>

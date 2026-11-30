@@ -222,7 +222,7 @@ def exim_lists(text):
     return dict(source='native-list-file',entries=result,review_required=any(row['review_required'] for row in result)),tuple(sorted(set(zones)))
 
 
-def inspect(mode, *, path=None):
+def inspect(mode, *, path=None,deadline=None):
     """Unprivileged installed parser. Endpoint-bearing output stays private."""
     import os
     from .mail_adapter import trusted,bounded
@@ -236,22 +236,23 @@ def inspect(mode, *, path=None):
         if not path.is_absolute() or not re.fullmatch(r'/[A-Za-z0-9_./-]+',str(path)):
             raise EngineError('Invalid owned RBL configuration path')
         trusted(path);arguments.append(str(path))
+    from .mail_scanners import _remaining
     result=bounded(['/usr/bin/setpriv','--reuid=debian-spamd','--regid=debian-spamd',
-        '--init-groups','--no-new-privs','/usr/bin/perl',str(helper),*arguments],timeout=40)
+        '--init-groups','--no-new-privs','/usr/bin/perl',str(helper),*arguments],timeout=min(40,_remaining(deadline)) if deadline is not None else 40)
     if len(result.stdout)>4*1024**2:raise EngineError('Parsed RBL inventory exceeds its limit')
     try:return _validate(json.loads(result.stdout))
     except (ValueError,TypeError,RecursionError):raise EngineError('Invalid parsed RBL inventory') from None
 
 
-def collect(settings):
+def collect(settings,*,deadline=None):
     """No file/service changes. A stable source stamp is not runtime proof."""
     from .native_spam_safety import NativeSpamSafety
     from .spamassassin import SpamAssassinControls
     native=NativeSpamSafety(settings);controls=SpamAssassinControls(settings)
     owned_path=controls.base/'active.cf';exim_path=Path('/etc/exim4/dnsbl.conf')
     before=(native.configuration_stamp(),controls.runtime_stamp(),native.snapshot(owned_path),native.snapshot(exim_path))
-    native_catalog=inspect('native')
-    owned_catalog=inspect('owned',path=owned_path)
+    native_catalog=inspect('native',**({'deadline':deadline} if deadline is not None else {}))
+    owned_catalog=inspect('owned',path=owned_path,**({'deadline':deadline} if deadline is not None else {}))
     text=''
     if before[-1]:
         import os

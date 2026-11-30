@@ -50,6 +50,16 @@ class Application:
 
     def _dispatch(self,request,context):
         action=request.get('action','dashboard')
+        if action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save'):
+            if not context['admin']:raise AccessDenied('Administrator access required')
+            from .rbl_controls import RblControls
+            controls=RblControls(self.settings,self.store,self.hestia)
+            if action=='rbl-status':return controls.status(context)
+            if action=='rbl-draft-create':return controls.create(context)
+            if action=='rbl-diagnostics':return controls.diagnostics(context)
+            if action=='rbl-legacy-save':return controls.save_legacy(context,request.get('policy'),request.get('revision'))
+            if action=='rbl-test-access':return controls.test(context,request.get('list'),request.get('revision'),request.get('acknowledged'))
+            return controls.save(context,request.get('policy'),request.get('revision'),request.get('credentials'))
         if action in ('yara-settings-status','yara-settings-save','rules-options-save'):
             if not context['admin']:raise AccessDenied('Administrator access required')
             from .yara_settings import YaraSettings
@@ -163,9 +173,21 @@ class Application:
                 return controls.status()
             if action == 'spamassassin-catalog':
                 return controls.catalog()
-            policy = validate_spamassassin(request.get('policy'))
+            incoming=request.get('policy')
+            if isinstance(incoming,dict) and set(incoming)=={'required_score','scores'}:
+                from .spamassassin import DEFAULTS
+                current=controls.configured(allow_legacy=True)
+                checked=validate_spamassassin(dict(DEFAULTS,**incoming))
+                payload=dict(policy={key:checked[key] for key in ('required_score','scores')},scope='content',
+                             revision=current['revision'] if current else '')
+            else:
+                policy=validate_spamassassin(incoming)
+                from .rbl_info import public_zone
+                if any(public_zone(zone)!=zone for zone in policy['blocked_zones']):
+                    raise ClamShieldError('Use Settings / RBLs for shared provider keys and private DNS restrictions')
+                payload={'policy':policy}
             task_context = self.hestia.authorize(context['actor'], context['actor'])
-            task = self.store.enqueue_task(task_context, action, {'policy': policy})
+            task = self.store.enqueue_task(task_context, action, payload)
             self.store.audit(context, 'spamassassin.queued', 'server', {'task_id': task})
             return {'task_id': task, 'queued': True}
         if action in ('mail-review', 'mail-review-recheck'):

@@ -7,7 +7,7 @@ $cs_history_actions=[
     'signatures-update'=>'Update antivirus signatures','signatures-ingest-native'=>'Import native antivirus updates','rules-update'=>'Update YARA rules',
     'rules-install'=>'Install YARA rules','rules-forge'=>'Update YARA Forge rules',
     'rules-build'=>'Validate YARA rules','rules-activate'=>'Activate YARA rules',
-    'spamassassin-save'=>'Apply SpamAssassin settings','mail-adapter-build'=>'Prepare email integration',
+    'spamassassin-save'=>'Apply SpamAssassin settings','rbl-legacy-save'=>'Apply existing DNS settings','mail-adapter-build'=>'Prepare email integration',
     'mail-integration-enable'=>'Enable email protection','mail-integration-disable'=>'Disable email protection',
     'mail-integration-refresh'=>'Refresh email protection',
     'mail-protection-enable'=>'Enable email protection','mail-protection-disable'=>'Disable email protection',

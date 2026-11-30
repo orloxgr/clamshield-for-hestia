@@ -106,8 +106,14 @@ class Maintenance:
                     result = signatures.update('local', acquire=False)
                 elif task['action'] == 'spamassassin-save':
                     from .spamassassin import SpamAssassinControls
-                    result = SpamAssassinControls(self.settings).apply(task['payload']['policy'])
+                    manager=SpamAssassinControls(self.settings)
+                    result=(manager.apply_content(task['payload']['policy'],expected_revision=task['payload']['revision'])
+                            if task['payload'].get('scope')=='content' else manager.apply(task['payload']['policy']))
                     self.store.audit(context, 'spamassassin.applied', 'server', {'revision': result['revision']})
+                elif task['action']=='rbl-legacy-save':
+                    from .rbl_controls import RblControls
+                    result=RblControls(self.settings,self.store,self.hestia).apply_legacy(context,task['payload']['policy'],task['payload']['revision'])
+                    self.store.audit(context,'spamassassin.applied','server',{'revision':result['revision']})
                 elif task['action'] in ('mail-adapter-build','mail-adapter-verify'):
                     from .mail_adapter import MailAdapter
                     adapter=MailAdapter(self.settings)

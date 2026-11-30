@@ -115,6 +115,8 @@ class CatalogTests(unittest.TestCase):
                          'example.com.fixturekey.dbl.dq.spamhaus.net')
         self.assertEqual(query_name('spamhaus-zen', '2001:db8::45', 'fixturekey'),
                          '.'.join(reversed('20010db8000000000000000000000045')) + '.fixturekey.zen.dq.spamhaus.net')
+        self.assertEqual(query_name('spamhaus-zen','::ffff:127.0.0.2','fixturekey'),
+                         '.'.join(reversed('00000000000000000000ffff7f000002'))+'.fixturekey.zen.dq.spamhaus.net')
         self.assertIsNone(query_name('spamrats-spam', '2001:db8::45', 'fixturekey'))
 
     def test_inputs_are_not_generic_query_or_expansion_fields(self):

@@ -1,0 +1,119 @@
+from copy import deepcopy
+import json
+import unittest
+from unittest.mock import Mock,patch
+
+import test_mail_policy as fixtures
+from clamshield.application import Application
+from clamshield.errors import AccessDenied,ClamShieldError,Conflict
+from clamshield.rbl_controls import RblControls
+from clamshield.rbl_settings import RblSettings
+from clamshield.spamassassin import DEFAULTS
+from test_rbl_decision import policy
+
+
+class ControlTests(unittest.TestCase):
+    setUp=fixtures.MailPolicyTests.setUp
+    call=fixtures.MailPolicyTests.call
+
+    def app(self):return Application(self.settings,self.store,self.native)
+    def request(self,action,**fields):return self.app().dispatch(dict(actor='admin',action=action,**fields))
+    def initialize(self):return RblSettings(self.settings).initialize(policy('psbl'))
+
+    def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
+        with patch('clamshield.rbl_controls.RblControls') as controls:
+            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save'):
+                with self.subTest(action=action),self.assertRaises(AccessDenied):
+                    self.app().dispatch(dict(actor='alice',action=action,admin=True,role='admin',credentials={'spamhaus':'fixture-secret'}))
+            controls.assert_not_called()
+
+    def test_status_does_not_initialize_or_apply_a_new_setup(self):
+        with patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=None):
+            status=self.request('rbl-status')
+        self.assertIsNone(status['draft']);self.assertEqual('not-applied',status['runtime']['state'])
+        self.assertFalse(status['activation_available']);self.assertEqual(11,len(status['catalog']))
+        self.assertIsNone(RblSettings(self.settings).read())
+
+    def test_draft_creation_uses_installed_weights_and_never_enables_upgrade_defaults(self):
+        inventory=dict(owned=dict(lists={'psbl':dict(category_scores={'spam':[0,3.123,0,3.123]})}))
+        with patch('clamshield.rbl_controls.collect',return_value=inventory) as collect:
+            first=self.request('rbl-draft-create');second=self.request('rbl-draft-create')
+        self.assertTrue(first['created']);self.assertFalse(second['created']);collect.assert_called_once()
+        self.assertEqual(3.123,first['draft']['policy']['lists']['psbl']['scores']['spam'])
+        self.assertFalse(any(row['enabled'] for row in first['draft']['policy']['lists'].values()))
+
+    def test_administrator_recreation_during_inventory_cannot_initialize_a_draft(self):
+        def replaced(*args,**kwargs):self.ids['admin']='replacement';return dict(owned={})
+        with patch('clamshield.rbl_controls.collect',side_effect=replaced):
+            with self.assertRaises(AccessDenied):self.request('rbl-draft-create')
+        self.assertIsNone(RblSettings(self.settings).read())
+
+    def test_save_masks_keys_and_audit_never_contains_credentials(self):
+        saved=self.initialize()
+        result=self.request('rbl-save',policy=policy('psbl'),revision=saved['revision'],credentials={'spamrats':'fixture-secret'})
+        self.assertTrue(result['saved']);self.assertFalse(result['applied']);self.assertNotIn('fixture-secret',json.dumps(result))
+        self.assertTrue(result['draft']['credentials']['spamrats']['configured'])
+        with self.store.connection() as db:
+            rows=list(db.execute("SELECT detail FROM audit WHERE action='rbl.settings_saved'"))
+        self.assertNotIn('fixture-secret',str(rows));self.assertEqual(1,len(rows))
+        with self.assertRaises(Conflict):self.request('rbl-save',policy=policy('psbl'),revision=saved['revision'])
+
+    def test_legacy_queue_preserves_private_zones_without_storing_keyed_payload(self):
+        controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
+        configured=dict(policy=deepcopy(DEFAULTS),revision='a'*64)
+        configured['policy']['blocked_zones']=['fixture-secret.zen.dq.spamhaus.net'];configured['policy']['required_score']=7.3
+        incoming=dict(rbl_enabled=False,uribl_enabled=True,blocked_zones=None)
+        with (patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=configured),
+              patch('clamshield.rbl_controls.RblRuntime.required',return_value=False)):
+            public=controls.legacy();self.assertFalse(public['zones_editable']);self.assertNotIn('fixture-secret',json.dumps(public))
+            result=controls.save_legacy(context,incoming,'a'*64)
+            self.assertTrue(result['queued'])
+        with self.store.connection() as db:
+            task=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(result['task_id'],)).fetchone())
+        self.assertEqual('rbl-legacy-save',task['action']);self.assertNotIn('fixture-secret',task['payload'])
+        combined=controls.legacy_policy(configured,incoming)
+        self.assertEqual(configured['policy']['blocked_zones'],combined['blocked_zones']);self.assertEqual(7.3,combined['required_score'])
+
+    def test_changed_legacy_revision_or_active_transition_never_queues_or_applies(self):
+        controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
+        incoming=dict(rbl_enabled=True,uribl_enabled=True,blocked_zones=[])
+        with (patch('clamshield.rbl_controls.RblRuntime.required',return_value=False),
+              patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=dict(policy=DEFAULTS,revision='b'*64)),
+              patch('clamshield.rbl_controls.SpamAssassinControls.apply') as apply):
+            with self.assertRaises(Conflict):controls.save_legacy(context,incoming,'a'*64)
+            with self.assertRaises(Conflict):controls.apply_legacy(context,incoming,'a'*64)
+            apply.assert_not_called()
+        with patch('clamshield.rbl_controls.RblRuntime.required',return_value=True):
+            with self.assertRaises(ClamShieldError):controls.save_legacy(context,incoming,'b'*64)
+        with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM maintenance').fetchone()[0])
+
+    def test_legacy_worker_applies_current_revision_without_changing_content_controls(self):
+        controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
+        existing=deepcopy(DEFAULTS);existing.update(required_score=7.3,scores={'GTUBE':2})
+        with (patch('clamshield.rbl_controls.RblRuntime.required',return_value=False),
+              patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=dict(policy=existing,revision='b'*64)),
+              patch('clamshield.rbl_controls.SpamAssassinControls.apply',return_value={'revision':'c'*64}) as apply):
+            result=controls.apply_legacy(context,dict(rbl_enabled=False,uribl_enabled=True,blocked_zones=[]),'b'*64)
+        self.assertEqual('c'*64,result['revision']);applied=apply.call_args.args[0]
+        self.assertEqual(7.3,applied['required_score']);self.assertEqual({'GTUBE':2},applied['scores'])
+        self.assertFalse(applied['rbl_enabled']);self.assertEqual('b'*64,apply.call_args.kwargs['expected_revision'])
+
+    def test_threshold_only_save_keeps_actual_dns_settings(self):
+        existing=deepcopy(DEFAULTS);existing.update(rbl_enabled=False,uribl_enabled=False,blocked_zones=['custom.example'])
+        with patch('clamshield.spamassassin.SpamAssassinControls.configured',return_value=dict(policy=existing,revision='b'*64)):
+            result=self.request('spamassassin-save',policy=dict(required_score=6.2,scores={}))
+        with self.store.connection() as db:
+            saved=json.loads(db.execute('SELECT payload FROM maintenance WHERE id=?',(result['task_id'],)).fetchone()[0])
+        self.assertEqual('content',saved['scope']);self.assertEqual('b'*64,saved['revision'])
+        self.assertEqual({'required_score':6.2,'scores':{}},saved['policy'])
+
+    def test_threshold_queue_never_copies_existing_private_zones_into_payload(self):
+        existing=deepcopy(DEFAULTS);existing['blocked_zones']=['fixture-secret.zen.dq.spamhaus.net']
+        with patch('clamshield.spamassassin.SpamAssassinControls.configured',return_value=dict(policy=existing,revision='b'*64)):
+            result=self.request('spamassassin-save',policy=dict(required_score=6.2,scores={}))
+        with self.store.connection() as db:
+            saved=db.execute('SELECT payload FROM maintenance WHERE id=?',(result['task_id'],)).fetchone()[0]
+        self.assertNotIn('fixture-secret',saved)
+
+
+if __name__=='__main__':unittest.main()

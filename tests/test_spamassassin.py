@@ -64,6 +64,27 @@ class SpamAssassinControlsTests(unittest.TestCase):
         self.controls.prepare()
         write(self.controls.active, render(DEFAULTS), 0o644)
 
+    def test_public_status_and_catalog_redact_keyed_query_zones(self):
+        policy=deepcopy(DEFAULTS);policy['blocked_zones']=['fixture-secret.zen.dq.spamhaus.net']
+        with patch.object(self.controls,'configured',return_value=dict(policy=policy,revision='a'*64)):
+            status=self.controls.status()
+        self.assertNotIn('fixture-secret',json.dumps(status));self.assertEqual('[private Spamhaus query zone]',status['policy']['blocked_zones'][0])
+        with patch.object(self.controls,'inspect',return_value={'dns_query_blocked':{'fixture-secret.spam.spamrats.com':1}}):
+            catalog=self.controls.catalog()
+        self.assertNotIn('fixture-secret',json.dumps(catalog));self.assertEqual({'[private SpamRATS query zone]':1},catalog['dns_query_blocked'])
+
+    def test_content_worker_preserves_private_dns_policy_and_refuses_stale_revision(self):
+        policy=deepcopy(DEFAULTS);policy.update(rbl_enabled=False,blocked_zones=['fixture-secret.zen.dq.spamhaus.net'])
+        with (patch.object(self.controls,'configured',return_value=dict(policy=policy,revision='b'*64)),
+              patch.object(self.controls,'apply',return_value={'revision':'c'*64}) as apply):
+            self.controls.apply_content(dict(required_score=6.2,scores={}),expected_revision='b'*64)
+            applied=apply.call_args.args[0];self.assertEqual(6.2,applied['required_score'])
+            self.assertFalse(applied['rbl_enabled']);self.assertEqual(policy['blocked_zones'],applied['blocked_zones'])
+            self.assertEqual('b'*64,apply.call_args.kwargs['expected_revision'])
+            apply.reset_mock()
+            with self.assertRaises(EngineError):self.controls.apply_content(dict(required_score=7,scores={}),expected_revision='a'*64)
+            apply.assert_not_called()
+
     def test_structured_fields_reject_injection_nonfinite_unknown_and_credentials(self):
         for key, value in [('required_score', True), ('required_score', float('nan')),
                            ('required_score', 7.25), ('rbl_enabled', 1), ('scores', {'GTUBE\nloadplugin Evil': 1}),

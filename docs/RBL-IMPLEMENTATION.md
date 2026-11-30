@@ -1,6 +1,6 @@
 # RBL implementation and review record
 
-## Current state: core, transition controller and broker; activation incomplete
+## Current state: settings surface, access tests and broker; activation incomplete
 
 On 2026-11-30 the implementation adds core components and native transition hooks:
 
@@ -27,8 +27,10 @@ On 2026-11-30 the implementation adds core components and native transition hook
 
 The RBL evaluator now has an internal transition controller, applied-runtime
 reader and per-message broker integration, described in the dated records below.
-Root application actions, access/eligibility gates, settings UI and lifecycle
-integration remain unfinished. Updating this intermediate commit does not activate the new RBL chain.
+The Settings/RBLs surface and administrator draft/save/access/legacy operations
+are implemented. Apply/migration reconciliation, wiring access gates into Apply,
+per-list current mail observations and lifecycle integration remain unfinished.
+Updating this intermediate commit does not activate the new RBL chain.
 Do not describe it as installed first-match protection. No production SMTP result,
 provider access entitlement or real-key acceptance has been established by these tests.
 
@@ -59,7 +61,8 @@ Remaining work includes:
 
 1. Wire the validated private settings store into root-authorized administrator
    actions, with immutable activation snapshots and separate applied state. The
-   store has a verified runtime reader but no browser endpoint yet. Keep secrets out of
+   store has a verified runtime reader and draft/save/access browser endpoints;
+   transition Apply actions still need integration. Keep secrets out of
    maintenance payloads, audit snapshots and account-facing decision details.
 2. A complete migration preview for the current native lists, installed rule
    weights/restrictions and existing settings; activation/rollback-of-transition
@@ -469,3 +472,84 @@ access/health and eligibility gates, unresolved native-filter/composite migratio
 and key adoption, startup/update/removal wiring, uncertain-action recovery UI and
 positive installed Apply/Restore/SMTP/UI/lifecycle acceptance. Activation remains
 unexposed until these requirements are implemented and proved.
+
+## Settings surface and explicit access tests — 2026-11-30
+
+Settings now has an administrator-only RBLs page. Its fixed server catalog
+provides one accordion per supported list, native controls, requested switches,
+category scores, within-group priority, purpose, access procedure, false-positive
+or trust risk with its basis/source, registration/terms/guidance links and access
+controls. Shared SpamRATS/Spamhaus keys have one field per provider; saved values
+are never returned. IP accordions follow the actual saved priority. DBL and
+positive reputation appear in separate groups. Save reports a saved draft and
+does not claim runtime application. Requested, recorded applied and verified
+runtime state are distinct; no Apply action is offered yet.
+
+Existing SpamAssassin IP/URI switches, zone restrictions and Exim/SA observations
+are consolidated here. Email and SpamAssassin provide navigation links. General
+SpamAssassin thresholds/content overrides remain separate. Existing private keyed
+zone restrictions are masked and retained server-side; their editor is read-only
+until migration reconciliation. Unsupported legacy observations remain diagnostics,
+not additional ready connectors. No new query endpoint/key adapter is guessed.
+
+Root application operations reauthorize the current native administrator. Status
+does not initialize settings. Explicit draft creation inventories installed weights
+and initializes an upgrade draft with all lists unselected, preserving any
+existing draft and key. The fresh-install PSBL default still needs installer
+wiring. Save is revision-bound and audit records contain only the new revision.
+The two public shared-key fields never expose old key fragments or hashes.
+
+`rbl_access` runs fixed positive and negative controls through the same Resolver
+implementation/configuration as mail checks: four seconds, eight wire queries
+maximum and a durable one-minute per-list cooldown. No lock spans DNS work; no
+background retry is started. The caller must attest eligibility/key authorization.
+This attestation is not independent license verification. Tests freeze saved keys,
+bind the draft revision and resolver identity, retain exact controlled reply/error
+states and expire after24 hours. Changing settings/key invalidates the old result.
+The `require()` helper also rejects a different resolver and stale/incomplete tests;
+it is not yet wired into exposed activation because Apply remains unavailable.
+
+Published operator controls override the RFC5782 interoperability controls:
+SpamRATS Dyna uses127.0.0.36, DNSWL expects127.0.10.0, and DBL queries dbltest.com
+and example.com under the selected DQS zone. Other IP lists use127.0.0.2 and
+127.0.0.1 under the informational RFC5782 contract. This is not an invented
+operator promise: missing/nonconforming controls fail verification rather than
+claiming access. IPv6-capable ZEN also tests both documented mapped IPv6 controls.
+Test results establish observed behavior at that time, not ongoing availability,
+licensing, every reply category or malware coverage.
+
+Those IPv6 controls exposed a genuine Python3.14 compatibility defect:
+IPv4-mapped IPv6 `exploded` can contain a dotted suffix. DNSBL nibble names now
+derive from packed address bytes, preserving exactly32 hexadecimal nibbles.
+Actual loopback DNS tests cover all four ZEN controls rather than only a string
+format assertion.
+
+Legacy DNS saves queue only the edited DNS fields and an expected native revision.
+Threshold/content saves likewise queue only content fields and their revision.
+The worker reconstructs private preserved settings and checks the revision at
+apply time, so keyed zone labels are not copied into maintenance payloads and a
+later settings edit cannot be silently overwritten. Existing public status and
+catalog output mask keyed query zones. These tests inject service actions; no
+shared service was restarted.
+
+Final guarded subset:324 tests, zero skips, Python3.14.4. Cases cover root tenant
+and forged-role denial before I/O, administrator recreation during inventory,
+preserved weights/defaults, masked keys/audits/tasks, stale revisions, cooldown,
+negative-only/wildcard/access-error/unknown replies, fixed failures, expired tests,
+changed resolver and actual IPv4/mapped-IPv6 queries. Eight changed PHP files pass
+the installed PHP parser; the current RBL template renders without warnings and
+returns no administrator UI for a tenant. JavaScript passes Node syntax checking.
+
+Manual browser checks used lab-rendered source markup and an isolated local API
+fixture, not installed Hestia/native CSS or real provider access. Observed cases:
+11 accordions, all upgrade choices initially disabled, priority order, dirty-form
+test refusal, explicit Save feedback, fake shared-key save, eligibility checkbox
+not becoming an unsaved policy change, positive/negative test feedback, stale-test
+label after another Save and duplicate-priority refusal. Local fixture servers and
+the temporary browser tab were closed. Existing Exim/SA packet/MIME proofs pass.
+
+Still required: Apply and access-gate wiring, complete native filtered-rejection
+and dependent-composite migration/key adoption, per-list current mail health,
+startup/update/removal/default initialization, uncertain-action recovery and
+positive installed Apply/Restore/SMTP/native-Hestia UI/lifecycle acceptance. No
+shared configuration/service, real mailbox, real key or live server was changed.

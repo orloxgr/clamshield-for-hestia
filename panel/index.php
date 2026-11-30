@@ -65,6 +65,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Keep {} as an object through the JSON bridge; [] must stay an array.
         $request['policy'] = json_decode($_POST['policy']);
     }
+    if (isset($_POST['credentials'])) {
+        if (!is_string($_POST['credentials'])) $respond(400,['ok'=>false,'error'=>'Invalid RBL credentials.']);
+        $cs_rbl_credentials=json_decode($_POST['credentials']);
+        if (!is_object($cs_rbl_credentials)) $respond(400,['ok'=>false,'error'=>'Invalid RBL credentials.']);
+        $request['credentials']=$cs_rbl_credentials;
+    }
+    if (isset($_POST['acknowledged'])) {
+        if (!is_string($_POST['acknowledged']) || !in_array($_POST['acknowledged'],['true','false'],true)) $respond(400,['ok'=>false,'error'=>'Invalid provider authorization.']);
+        $request['acknowledged']=$_POST['acknowledged']==='true';
+    }
     if (isset($_POST['filters'])) {
         if (!is_string($_POST['filters'])) $respond(400,['ok'=>false,'error'=>'Invalid Review filters.']);
         $request['filters']=json_decode($_POST['filters'],true);

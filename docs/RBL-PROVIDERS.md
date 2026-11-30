@@ -25,6 +25,17 @@ PSBL-only fresh-install defaults, preserved installed category scores and SpamRA
 Spam +2, and the initial IP-list priority recorded in `RBL-IMPLEMENTATION.md`.
 Runtime activation and installed acceptance remain outstanding.
 
+The source Settings/RBLs draft UI and bounded access tests are now implemented;
+that does not establish installed activation. Test controls use the operator's
+published values where available and otherwise the informational
+[RFC5782 test contract](https://www.rfc-editor.org/rfc/rfc5782.html#section-5).
+IPv4 controls are127.0.0.2 (positive) and127.0.0.1 (negative). IPv6-capable lists
+also use their mapped IPv6 equivalents. Nonconforming/absent controls do not pass.
+DBL's operator documents dbltest.com as listed and example.com as never listed;
+the DQS connection uses these same subjects with its documented keyed zone.
+[DBL operator controls](https://check.spamhaus.org/faqs/domain-blocklist/).
+Successful controls are observed access, not proof of a license or every lookup.
+
 | Provider/list | Exact mode/endpoint | Required input | Limits and scope |
 | --- | --- | --- | --- |
 | SpamRATS Spam | Reversed connecting IPv4 under `<key>.spam.spamrats.com`; listing `127.0.0.38` | Provider API key | Inbound unauthenticated external peer; identify resolver/PTR; no open resolver |

@@ -285,7 +285,9 @@ class SpamAssassinControls:
             dns_rows=[];dns_error=None
             try:dns_rows=DnsHealth(self.settings).status(policy,local_mode)
             except (OSError,ValueError,TypeError,ClamShieldError):dns_error='DNS observations could not be read; inspect ClamShield storage and mail-service logs.'
-            return dict(policy=policy,dns_observations=dns_rows,dns_observations_error=dns_error,
+            from .rbl_info import public_zone
+            public_policy=deepcopy(policy);public_policy['blocked_zones']=[public_zone(zone) for zone in policy['blocked_zones']]
+            return dict(policy=public_policy,dns_observations=dns_rows,dns_observations_error=dns_error,
                         revision=value['revision'] if value else None, configured=value is not None,
                         applied_at=value.get('applied_at') if value else None,
                         service_active=running, local_mode=local_mode, recovery_pending=self.journal.exists(),
@@ -323,7 +325,10 @@ class SpamAssassinControls:
             path = self.base / 'catalog.cf'
             write(path, render(DEFAULTS), 0o644)
             try:
-                return self.inspect(path)
+                result=self.inspect(path)
+                from .rbl_info import public_zone
+                result['dns_query_blocked']={public_zone(zone):blocked for zone,blocked in result['dns_query_blocked'].items()}
+                return result
             finally:
                 path.unlink(); sync_directory(self.base)
 
@@ -402,6 +407,13 @@ class SpamAssassinControls:
                 self._restore(json.loads(self.journal.read_text()))
                 return True
             return False
+
+    def apply_content(self,incoming,*,expected_revision):
+        if not isinstance(incoming,dict) or set(incoming)!={'required_score','scores'}:raise ClamShieldError('Invalid content settings')
+        current=self.configured(allow_legacy=True)
+        if expected_revision!=(current['revision'] if current else ''):raise EngineError('SpamAssassin settings changed after queuing; reload and save again')
+        policy=validate(dict(current['policy'] if current else DEFAULTS,**incoming))
+        return self.apply(policy,expected_revision=expected_revision)
 
     def apply(self, policy, *, expected_revision=None, expected_configuration=None):
         policy = validate(policy)

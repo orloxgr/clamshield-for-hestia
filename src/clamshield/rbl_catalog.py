@@ -116,7 +116,10 @@ def query_name(identifier, subject, key=None):
         if address.version == 6:
             if not row.ipv6:
                 return None
-            prefix = '.'.join(reversed(address.exploded.replace(':', '')))
+            # Python may render IPv4-mapped IPv6 with a dotted-quad suffix,
+            # including in exploded. Packed bytes always give exactly32 hex
+            # nibbles for the documented IPv6 DNSBL query format.
+            prefix = '.'.join(reversed(address.packed.hex()))
         else:
             prefix = '.'.join(reversed(str(address).split('.')))
     zone = row.zone

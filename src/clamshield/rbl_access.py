@@ -1,0 +1,124 @@
+"""Bounded explicit access tests using the mail resolver and private draft keys."""
+import hashlib
+import json
+import math
+import secrets
+import time
+
+from .errors import ClamShieldError,Conflict
+from .rbl_catalog import CATALOG,decode,query_name,spec
+from .rbl_dns import DnsError,Resolver
+from .rbl_info import controls
+from .rbl_settings import RblSettings,public
+
+FILE='rbl-access.json'
+COOLDOWN=60
+VALID_FOR=86400
+STATES={'testing','passed','failed'}
+REASONS={'controls-passed','positive-control-failed','negative-control-failed','dns-unavailable','configuration-required'}
+DNS_REASONS={'deadline','dns-unavailable','invalid-query','invalid-reply','invalid-resolver','resolver-unavailable',
+    'no-data','query-budget','timeout','truncated','provider-access-error','unexpected-reply'}
+
+
+def resolver_stamp(resolver):
+    return hashlib.sha256(json.dumps(resolver.servers,separators=(',',':')).encode()).hexdigest()
+
+
+def checked(value):
+    if value is None:return dict(owner='clamshield',schema=1,lists={})
+    if (not isinstance(value,dict) or set(value)!={'owner','schema','lists'} or value['owner']!='clamshield' or
+            type(value['schema']) is not int or value['schema']!=1 or not isinstance(value['lists'],dict) or set(value['lists'])-set(CATALOG)):
+        raise ClamShieldError('Invalid RBL access record')
+    for identifier,item in value['lists'].items():
+        if (not isinstance(item,dict) or set(item)!={'token','revision','started','finished','state','reason','resolver','queries','positive','negative','acknowledged','observations'} or
+                any(not isinstance(item[key],str) or len(item[key])!=64 or any(c not in '0123456789abcdef' for c in item[key]) for key in ('token','revision')) or
+                not isinstance(item['state'],str) or item['state'] not in STATES or
+                item['reason'] is not None and (not isinstance(item['reason'],str) or item['reason'] not in REASONS) or item['acknowledged'] is not True or
+                any(type(item[key]) not in (int,float) or not math.isfinite(item[key]) or item[key]<0 for key in ('started','finished')) or
+                type(item['queries']) is not int or not 0<=item['queries']<=8 or
+                any(item[key] is not None and type(item[key]) is not bool for key in ('positive','negative')) or
+                item['resolver'] is not None and (not isinstance(item['resolver'],str) or len(item['resolver'])!=64 or any(c not in '0123456789abcdef' for c in item['resolver']))):
+            raise ClamShieldError('Invalid RBL access result')
+        expected={'positive','negative'}|({'positive-v6','negative-v6'} if CATALOG[identifier].ipv6 else set())
+        if not isinstance(item['observations'],dict) or set(item['observations'])-expected:
+            raise ClamShieldError('Invalid RBL access observations')
+        if item['state']=='passed' and (set(item['observations'])!=expected or item['positive'] is not True or item['negative'] is not True):
+            raise ClamShieldError('Incomplete RBL controls cannot pass')
+        for observed in item['observations'].values():
+            if (not isinstance(observed,dict) or set(observed)!={'state','codes','reason'} or
+                    observed['state'] not in ('listed','not-listed','blocked','invalid','failed') or
+                    observed['reason'] is not None and (not isinstance(observed['reason'],str) or observed['reason'] not in DNS_REASONS) or
+                    not isinstance(observed['codes'],list) or len(observed['codes'])>128):
+                raise ClamShieldError('Invalid RBL access observation')
+            import ipaddress
+            try:
+                if any(not isinstance(code,str) or str(ipaddress.IPv4Address(code))!=code for code in observed['codes']):raise ValueError()
+            except ValueError:raise ClamShieldError('Invalid RBL access reply codes') from None
+    return value
+
+
+class RblAccess:
+    def __init__(self,settings):self.store=RblSettings(settings)
+
+    def status(self,revision):
+        with self.store.locked() as directory:value=checked(self.store._read_json(directory,FILE))
+        now=time.time()
+        return {identifier:{key:item[key] for key in ('revision','started','finished','state','reason','queries','positive','negative','acknowledged','observations')}|
+            dict(current=item['revision']==revision,expires_at=item['finished']+VALID_FOR,
+                 fresh=item['state']=='passed' and 0<=now-item['finished']<=VALID_FOR,
+                 next_allowed=item['started']+COOLDOWN)
+            for identifier,item in value['lists'].items()}
+
+    def test(self,identifier,*,expected_revision,acknowledged):
+        row=spec(identifier)
+        if acknowledged is not True:raise ClamShieldError('Confirm provider eligibility and authorization before testing access')
+        with self.store.locked() as directory:
+            record=self.store._read(directory)
+            if record is None or public(record)['revision']!=expected_revision:raise Conflict('RBL draft changed. Save and reload before testing access.')
+            key=record['keys'].get(row.provider)
+            if row.keyed and key is None:raise ClamShieldError('Save the authorized provider key before testing access')
+            value=checked(self.store._read_json(directory,FILE));prior=value['lists'].get(identifier);now=time.time()
+            if prior is not None and now<prior['started']+COOLDOWN:raise Conflict('Wait one minute between access tests for this list')
+            item=dict(token=secrets.token_hex(32),revision=expected_revision,started=now,finished=0,state='testing',reason=None,
+                resolver=None,queries=0,positive=None,negative=None,acknowledged=True,observations={})
+            value['lists'][identifier]=item;self.store._write_json(directory,FILE,value)
+        # No lock spans network I/O; a concurrent key Save cannot rewrite the
+        # frozen key or make this result current for the new revision.
+        result=dict(item);deadline=time.monotonic()+4;resolver=None
+        try:
+            resolver=Resolver.system(timeout=.75,maximum_queries=8)
+            result['resolver']=resolver_stamp(resolver)
+            positive,negative,_source,exact=controls(identifier)
+            probes=[('positive',positive),('negative',negative)]
+            if row.ipv6:probes.extend([('positive-v6','::ffff:127.0.0.2'),('negative-v6','::ffff:127.0.0.1')])
+            for field,subject in probes:
+                answer=resolver.lookup(query_name(identifier,subject,key),deadline=deadline)
+                decoded=decode(identifier,answer.addresses) if answer.state=='answered' else None
+                result['observations'][field]=dict(state=decoded['state'] if decoded else answer.state,
+                    codes=decoded['codes'] if decoded else [],reason=decoded['reason'] if decoded else answer.reason)
+                group=field.split('-')[0]
+                passed=bool(decoded and decoded['state']=='listed' and (exact is None or set(decoded['codes'])==set(exact))) if group=='positive' else answer.state=='not-listed'
+                result[group]=result[group] is not False and passed
+            result['state']='passed' if result['positive'] and result['negative'] else 'failed'
+            result['reason']='controls-passed' if result['state']=='passed' else 'positive-control-failed' if not result['positive'] else 'negative-control-failed'
+        except (DnsError,OSError,ClamShieldError,ValueError):
+            result.update(state='failed',reason='dns-unavailable')
+        result['queries']=resolver.sent_queries if resolver is not None else 0
+        result['finished']=time.time()
+        with self.store.locked() as directory:
+            value=checked(self.store._read_json(directory,FILE))
+            if value['lists'].get(identifier,{}).get('token')!=item['token']:raise Conflict('Access test was superseded; reload its status')
+            value['lists'][identifier]=result;self.store._write_json(directory,FILE,checked(value))
+        return self.status(expected_revision)[identifier]
+
+    def require(self,record,*,resolver=None):
+        """Activation gate; independent eligibility remains administrator-attested."""
+        revision=public(record)['revision'];now=time.time()
+        resolver=resolver or Resolver.system(timeout=.5,maximum_queries=8);stamp=resolver_stamp(resolver)
+        with self.store.locked() as directory:value=checked(self.store._read_json(directory,FILE))
+        for identifier,entry in record['policy']['lists'].items():
+            if not entry['enabled']:continue
+            item=value['lists'].get(identifier)
+            if (item is None or item['revision']!=revision or item['state']!='passed' or not item['positive'] or not item['negative'] or
+                    item['resolver']!=stamp or not 0<=now-item['finished']<=VALID_FOR):
+                raise ClamShieldError('Enabled RBL lists need current positive/negative access tests through the mail resolver')

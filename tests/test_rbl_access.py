@@ -1,0 +1,114 @@
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from clamshield.errors import ClamShieldError,Conflict
+from clamshield.rbl_access import RblAccess,checked,FILE,VALID_FOR
+from clamshield.rbl_info import catalog,controls,RFC
+from clamshield.rbl_settings import RblSettings
+from clamshield.rbl_dns import DnsError
+from test_rbl import DnsFixture,reply
+from test_rbl_decision import policy
+
+
+@unittest.skipUnless(os.geteuid()==0,'Root-private access records')
+class AccessTests(unittest.TestCase):
+    def setUp(self):
+        temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
+        self.settings=SimpleNamespace(state=Path(temp.name));self.settings.state.chmod(0o700)
+        self.store=RblSettings(self.settings);self.saved=self.store.initialize(policy('psbl'))
+        self.access=RblAccess(self.settings)
+
+    def run_test(self,identifier='psbl',**changes):
+        return self.access.test(identifier,**(dict(expected_revision=self.saved['revision'],acknowledged=True)|changes))
+
+    def test_real_positive_negative_controls_and_gate_use_same_resolver(self):
+        with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.0.2'])) as dns,
+                patch('clamshield.rbl_access.Resolver.system',side_effect=lambda **_:dns.resolver())):
+            result=self.run_test();self.assertEqual('passed',result['state'])
+            self.assertEqual(2,result['queries']);self.assertTrue(result['current']);self.assertTrue(result['fresh'])
+            self.assertEqual([name for _,name in dns.events],['2.0.0.127.psbl.surriel.com','1.0.0.127.psbl.surriel.com'])
+            with self.store.locked() as directory:record=self.store._read(directory)
+            self.access.require(record,resolver=dns.resolver())
+            with self.assertRaises(Conflict):self.run_test()
+            self.assertEqual(2,len(dns.events));self.assertNotIn('resolver',result);self.assertNotIn('token',result)
+
+    def test_nxdomain_positive_wildcard_negative_and_admin_codes_never_pass(self):
+        for kind in ('all-negative','wildcard','access-error','unknown'):
+            with self.subTest(kind=kind):
+                def handler(data,name,*_):
+                    if kind=='all-negative':return reply(data,rcode=3)
+                    if kind=='access-error':return reply(data,['127.255.255.254'])
+                    if kind=='unknown':return reply(data,['127.0.0.99'])
+                    return reply(data,['127.0.0.2'])
+                with (DnsFixture(handler) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+                    with self.store.locked() as directory:self.store._write_json(directory,FILE,dict(owner='clamshield',schema=1,lists={}))
+                    result=self.run_test();self.assertEqual('failed',result['state'])
+                    if kind=='wildcard':self.assertEqual('negative-control-failed',result['reason'])
+                    if kind=='access-error':self.assertEqual('invalid',result['observations']['positive']['state'])
+
+    def test_key_is_frozen_and_never_published_and_later_save_invalidates_access(self):
+        self.saved=self.store.save(policy('psbl'),expected_revision=self.saved['revision'],credentials={'spamrats':'fixture-secret'})
+        with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.0.36'])) as dns,
+                patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+            result=self.run_test('spamrats-dyna')
+        self.assertEqual('passed',result['state']);self.assertIn('.fixture-secret.',dns.events[0][1])
+        self.assertNotIn('fixture-secret',json.dumps(result)+json.dumps(self.access.status(self.saved['revision'])))
+        later=self.store.save(policy('psbl'),expected_revision=self.saved['revision'])
+        self.assertFalse(self.access.status(later['revision'])['spamrats-dyna']['current'])
+
+    def test_authorization_acknowledgment_revision_and_key_fail_before_dns(self):
+        with patch('clamshield.rbl_access.Resolver.system') as resolver:
+            for kwargs in (dict(acknowledged=False),dict(expected_revision='f'*64)):
+                with self.assertRaises(ClamShieldError):self.run_test(**kwargs)
+            with self.assertRaises(ClamShieldError):self.run_test('spamrats-spam')
+            with self.assertRaises(ClamShieldError):self.run_test('custom.example')
+            resolver.assert_not_called()
+
+    def test_ipv6_capable_list_checks_both_mapped_controls(self):
+        self.saved=self.store.save(policy('psbl'),expected_revision=self.saved['revision'],credentials={'spamhaus':'fixture-secret'})
+        with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.') else reply(data,['127.0.0.2'])) as dns,
+                patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+            result=self.run_test('spamhaus-zen')
+        self.assertEqual('passed',result['state'],json.dumps(result));self.assertEqual(4,result['queries'])
+        self.assertEqual({'positive','negative','positive-v6','negative-v6'},set(result['observations']))
+        self.assertEqual(4,len(dns.events));self.assertNotIn('fixture-secret',json.dumps(result))
+
+    def test_resolver_failure_has_fixed_diagnostics_and_no_automatic_retry(self):
+        with patch('clamshield.rbl_access.Resolver.system',side_effect=DnsError('private-key.query')) as resolver:
+            result=self.run_test();self.assertEqual('dns-unavailable',result['reason']);self.assertEqual(0,result['queries'])
+            with self.assertRaises(Conflict):self.run_test()
+            resolver.assert_called_once()
+        self.assertNotIn('private-key',json.dumps(result))
+
+    def test_positive_controls_have_published_sources_and_no_arbitrary_target(self):
+        for row in catalog():
+            positive,negative,url,_=controls(row['id'])
+            self.assertTrue(url.startswith('https://'));self.assertNotEqual(positive,negative)
+            self.assertTrue(row['requirements']);self.assertTrue(row['risk_basis'])
+        self.assertEqual('dbltest.com',controls('spamhaus-dbl')[0])
+        self.assertEqual(RFC,controls('psbl')[2])
+
+    def test_corrupted_access_record_cannot_claim_verification(self):
+        for value in ([],{'owner':'foreign','schema':1,'lists':{}},
+                      {'owner':'clamshield','schema':1,'lists':{'psbl':{'state':'passed'}}}):
+            with self.assertRaises(ClamShieldError):checked(value)
+
+    def test_stale_tests_and_resolver_changes_block_activation(self):
+        with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.0.2'])) as dns,
+                patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+            self.run_test()
+            with self.store.locked() as directory:record=self.store._read(directory)
+            with patch('clamshield.rbl_access.time.time',return_value=time.time()+VALID_FOR+1):
+                with self.assertRaises(ClamShieldError):self.access.require(record,resolver=dns.resolver())
+            other=dns.resolver();other.servers=[('127.0.0.1',1,2)]
+            with self.assertRaises(ClamShieldError):self.access.require(record,resolver=other)
+
+
+if __name__=='__main__':unittest.main()
