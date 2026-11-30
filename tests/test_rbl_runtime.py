@@ -33,6 +33,11 @@ class FixtureRuntime(RblRuntime):
 
 @unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
 class RuntimeTests(unittest.TestCase):
+    def test_revoked_authorization_after_probes_cannot_publish_an_applied_receipt(self):
+        def revoked():raise AccessDenied('Administrator identity changed')
+        with self.assertRaises(AccessDenied):self.runtime.activate(expected_revision=self.saved['revision'],zones=[],authorize=revoked)
+        self.assertEqual(1,self.runtime.probes);self.assertFalse((self.root/'rbl-applied.json').exists())
+
     def test_applied_uri_plans_are_frozen_and_cannot_be_changed_with_an_old_proof(self):
         from test_rbl_uri_rules import plan
         empty=Replay(catalog());current=plan()

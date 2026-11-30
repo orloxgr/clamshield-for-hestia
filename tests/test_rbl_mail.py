@@ -16,6 +16,28 @@ from test_rbl_inventory import catalog,rule
 
 
 class MessageRblTests(unittest.TestCase):
+    def test_native_domain_exclusions_are_not_replaced_by_the_owned_host_view(self):
+        from test_rbl_uri_rules import handler
+        subjects=self.uri_fixture();subjects['hosts']=[dict(host='owned.example.org',domain='example.org')]
+        native_subjects=deepcopy(subjects);native_subjects['hosts']=[dict(host='native.example.org',domain='example.org')]
+        self.request.native_spam_score=1.5;self.request.native_rbl_subjects=json.dumps(native_subjects)
+        current=self.runtime.load.return_value;profile=policy('psbl','spamhaus-zen','spamhaus-dbl')
+        profile['lists']['spamhaus-dbl']['scores']['phishing']=4
+        self.runtime.load.return_value=Applied(Snapshot(profile,{'spamhaus':'fixture-key'},REVISION),'b'*64,
+            native_replay=current.native_replay,owned_replay=current.owned_replay,native_uri=current.native_uri,owned_uri=current.owned_uri)
+        def dns_reply(data,name,*args):
+            if name.endswith('.surriel.com'):return reply(data,['127.0.0.2'])
+            if '.dbl.dq.spamhaus.net' in name:return reply(data,rcode=3) if name.startswith('owned.') else reply(data,['127.0.1.4'])
+            return handler(data,name,*args)
+        message=self.message();native=message.native(Mock(),threshold={},deadline=time.monotonic()+2)
+        with DnsFixture(dns_reply) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()):
+            message.finish(self.scan,native)
+            self.assertEqual(1,sum(name.endswith('.surriel.com') for _,name in dns.events))
+            self.assertEqual(1,sum(name.endswith('.zen.dq.spamhaus.net') for _,name in dns.events))
+        self.assertEqual(['owned.example.org'],self.scan['rbl_report']['context']['domains'])
+        self.assertEqual(['native.example.org'],native['rbl']['context']['domains'])
+        self.assertAlmostEqual(2.7,self.scan['rbl_report']['score']);self.assertAlmostEqual(6.7,native['rbl']['score'])
+
     def uri_fixture(self):
         from test_rbl_uri_rules import plan,HOSTS
         replay=Replay(catalog())

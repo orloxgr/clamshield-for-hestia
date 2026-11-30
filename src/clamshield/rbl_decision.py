@@ -78,6 +78,27 @@ class Snapshot:
         return self.check(request, domains=domains,
             domains_complete=complete, resolver=resolver, deadline=deadline)
 
+    def check_views(self,request,discoveries,*,producer_sha256,resolver,deadline):
+        """Preserve each engine's URI exclusions while sharing message evidence.
+
+        A reused check keeps the original query evidence, not a fictional second
+        packet. Cache identity is private to this immutable snapshot and call.
+        """
+        from .rbl_subjects import validate as validate_subjects
+        if (not isinstance(discoveries,dict) or not discoveries or set(discoveries)-{'native','owned'} or
+                not isinstance(producer_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',producer_sha256)):
+            raise ClamShieldError('Invalid RBL engine discovery views')
+        validated={scope:validate_subjects(value,revision=self.revision,producer_sha256=producer_sha256,require_delegation=True)
+            for scope,value in discoveries.items()}
+        cached={};result={}
+        for scope in ('owned','native'):
+            if scope not in validated:continue
+            discovery=validated[scope];hosts=discovery.get('hosts')
+            domains=[row['host'] for row in hosts if row['domain'] is not None] if hosts is not None else discovery['domains']
+            complete=discovery['hosts_complete'] if hosts is not None else discovery['complete']
+            result[scope]=self._check(request,domains=domains,domains_complete=complete,resolver=resolver,deadline=deadline,cached=cached)
+        return result
+
     def check(self, request, *, domains, domains_complete, resolver, deadline):
         """Use actual connecting peer only; never parse Received/header identities.
 
@@ -85,6 +106,9 @@ class Snapshot:
         Domain subjects must come from verified MIME/URI discovery, not an HTTP
         request or sender assertion. Invalid/truncated discovery is incomplete.
         """
+        return self._check(request,domains=domains,domains_complete=domains_complete,resolver=resolver,deadline=deadline,cached={})
+
+    def _check(self,request,*,domains,domains_complete,resolver,deadline,cached):
         if (getattr(request, 'native_rbl_revision', None) != self.revision or
                 type(getattr(request, 'peer_pid', None)) is not int or request.peer_pid < 1 or
                 type(getattr(request, 'peer_start', None)) is not int or request.peer_start < 1):
@@ -140,8 +164,10 @@ class Snapshot:
                 checks.append(_zero(group, 'no-domains'))
                 continue
             for subject in subjects if group == 'domain-blocklist' else [peer]:
-                checks.append(dict(evaluate(subject, identifiers, weights, resolver, keys=keys,
-                                            deadline=deadline), subject=subject, reason=None))
+                identity=(group,subject)
+                if identity not in cached:
+                    cached[identity]=dict(evaluate(subject,identifiers,weights,resolver,keys=keys,deadline=deadline),subject=subject,reason=None)
+                checks.append(deepcopy(cached[identity]))
         complete = all(row['complete'] for row in checks) and (
             domains_complete or not selected['domain-blocklist'])
         result = dict(schema=1, revision=self.revision, selected=selected, weights=weights,

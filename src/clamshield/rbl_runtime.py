@@ -75,6 +75,9 @@ class Applied:
         return self.snapshot.check_discovered(request,discovery,
             producer_sha256=self.producer_sha256,resolver=resolver,deadline=deadline)
 
+    def views(self,request,discoveries,*,resolver,deadline):
+        return self.snapshot.check_views(request,discoveries,producer_sha256=self.producer_sha256,resolver=resolver,deadline=deadline)
+
     def prove_inputs(self,scope,subjects,score):
         if scope not in ('native','owned'):raise EngineError('Unknown RBL replay engine scope')
         plan=self.native_replay if scope=='native' else self.owned_replay
@@ -268,7 +271,7 @@ class RblRuntime:
                     raise EngineError('Unexpected RBL replay producer without frozen engine plans')
         finally:os.close(fd)
 
-    def activate(self,*,expected_revision,zones,replay=None,native_policy=None,uri=None):
+    def activate(self,*,expected_revision,zones,replay=None,native_policy=None,uri=None,authorize=None):
         """Attest already-prepared files/services, then atomically publish Apply.
 
         The transition controller supplies only reviewed native zones. No root
@@ -276,6 +279,7 @@ class RblRuntime:
         final compare-and-swap. This method changes only the private receipt.
         """
         zones=zones_checked(zones);plans=replays(replay);native_policy=NativePolicy(native_policy) if native_policy is not None else None
+        if authorize is not None and not callable(authorize):raise EngineError('Invalid RBL authorization callback')
         uri=uri_plans(uri)
         if uri is not None and plans is None:raise EngineError('URL-IP plans require frozen engine evidence plans')
         with self.store.locked() as directory:
@@ -298,6 +302,7 @@ class RblRuntime:
         if native_policy is not None:value['native_policy']=native_policy.plan
         if uri is not None:value['uri']={scope:plan.plan for scope,plan in uri.items()}
         value=receipt(value)
+        if authorize is not None:authorize()
         with self.store.locked() as directory:
             if self.store._read(directory)!=record or self._read(directory)!=prior:
                 raise Conflict('RBL settings or applied state changed during verification')

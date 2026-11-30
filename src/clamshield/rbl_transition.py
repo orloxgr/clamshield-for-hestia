@@ -18,17 +18,18 @@ import time
 import uuid
 
 from .atomic import sync_directory
-from .errors import Conflict,EngineError
+from .errors import AccessDenied,Conflict,EngineError
 from .mail_adapter import bounded,sha,trusted
 from .mail_runtime import fingerprint,mode
 from .quarantine import rename_noreplace
 from .rbl_inventory import collect,inspect
-from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays
+from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays,uri_plans
 from .rbl_sa import render,verify
 from .rbl_settings import RblSettings,public
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
 from .rbl_native import NativePolicy
+from .rbl_uri_rules import UriRules
 from . import native_acl_runtime as acl
 
 FILENAME='rbl-transition.json'
@@ -90,7 +91,16 @@ class RblTransition:
                 any(type(number) is not int or number<0 for number in baseline.values()) or
                 baseline['mode']>0o777 or baseline['mode']&0o022 or baseline['gid']>0xffffffff):
             raise EngineError('Invalid native policy restoration permissions')
+        if 'reviewer' in value:self.reviewer(value['reviewer'])
         return value
+
+    @staticmethod
+    def reviewer(value):
+        if value is None:return None
+        if (not isinstance(value,dict) or set(value)!={'actor','identity'} or
+                any(not isinstance(item,str) or not 1<=len(item)<=256 or any(ord(char)<32 or ord(char)==127 for char in item) for item in value.values())):
+            raise EngineError('Invalid RBL review administrator binding')
+        return dict(value)
 
     def save(self,value):
         with self.store.locked() as directory:self.store._write_json(directory,FILENAME,value)
@@ -291,6 +301,12 @@ class RblTransition:
         self.store.snapshot(expected_revision=expected_revision)
         if mode(self.settings)!='active':raise Conflict('Enable mail integration before applying RBL setup')
         if trusted(self.source).st_size>65536:raise EngineError('RBL producer exceeds its limit')
+        with self.store.locked() as directory:prior=self.runtime._read(directory)
+        previous_uri=None
+        if prior and prior['state']!='restored':
+            if prior['state']!='active' or not self.runtime.status().get('verified') or 'uri' not in prior:
+                raise Conflict('Restore the prior RBL runtime before reviewing changed URI source rules')
+            previous_uri=uri_plans(prior['uri'])
         stamp=self.source_stamp()
         inventory=collect(self.settings)
         raw_native=inspect('native');from .spamassassin import SpamAssassinControls
@@ -298,6 +314,8 @@ class RblTransition:
         preview,zones,digest=self.runtime.native_lists()
         if preview['review_required']:raise Conflict('Native DNSBL expressions require review before delegation')
         replay={scope:Replay(raw) for scope,raw in (('native',raw_native),('owned',raw_owned))}
+        uri={scope:self.uri_baseline(raw,previous_uri[scope] if previous_uri else None)
+             for scope,raw in (('native',raw_native),('owned',raw_owned))}
         requests={plan.digest:plan.request for plan in replay.values()}
         content=render({**raw_native['dns_query_blocked'],**raw_owned['dns_query_blocked']},
                        revision=expected_revision,plugin=str(self.plugin),replay=list(requests.values()))
@@ -307,11 +325,29 @@ class RblTransition:
         self.validate_policy(candidate['content'])
         if stamp!=self.source_stamp() or digest!=stamp['native_lists']:raise Conflict('RBL source configuration changed during preparation')
         if sha(candidate['native_path'])!=candidate['native_sha256']:raise Conflict('Native source changed during RBL policy validation')
+        with self.store.locked() as directory:
+            if self.runtime._read(directory)!=prior:raise Conflict('RBL runtime changed during review preparation')
         stamp['source']=candidate['native_sha256']
         return dict(revision=expected_revision,zones=list(zones),stamp=stamp,delegation_sha256=hashlib.sha256(content.encode()).hexdigest(),
-            replay={scope:plan.plan for scope,plan in replay.items()},native_policy=NativePolicy.from_inventory(preview).plan),content,candidate['content'],inventory
+            replay={scope:plan.plan for scope,plan in replay.items()},uri={scope:plan.plan for scope,plan in uri.items()},
+            native_policy=NativePolicy.from_inventory(preview).plan),content,candidate['content'],inventory
 
-    def prepare(self,*,expected_revision):
+    @staticmethod
+    def uri_baseline(raw,previous):
+        """The owned DNS deny is runtime delegation, not an administrator opt-out."""
+        current=UriRules.from_catalog(raw)
+        if previous is None:return current
+        plan=current.plan;baseline=previous.plan
+        if set(plan['rules'])!=set(baseline['rules']):raise Conflict('Installed URI rules changed; restore and inspect the new source')
+        for name,row in plan['rules'].items():
+            original=baseline['rules'][name]
+            if {key:value for key,value in row.items() if key!='enabled'}!={key:value for key,value in original.items() if key!='enabled'}:
+                raise Conflict('Installed URI predicates or scores changed; restore and inspect the new source')
+            row['enabled']=original['enabled']
+        return UriRules(plan)
+
+    def prepare(self,*,expected_revision,reviewer=None):
+        reviewer=self.reviewer(reviewer)
         with self.locked():
             value=self.read();actual=self.files()
             if value and value['state'] not in ('active','restored','prepared'):raise Conflict('Resolve the stopped RBL transition before preparing another')
@@ -328,8 +364,9 @@ class RblTransition:
                       dict(mode=actual[str(self.policy)]['fingerprint']['st_mode']&0o777,gid=actual[str(self.policy)]['fingerprint']['st_gid']))
             value=dict(owner='clamshield',schema=1,state='active' if value and value['state']=='active' else 'prepared',
                 phase='prepared',expected=actual,plan=plan,token=token,baseline_policy=baseline)
+            if reviewer is not None:value['reviewer']=reviewer
             self.save(value)
-            return dict(review_token=token,revision=expected_revision,inventory=inventory,applied=False)
+            return dict(review_token=token,revision=expected_revision,inventory=inventory,uri_proposal=plan.get('uri'),applied=False)
 
     @contextmanager
     def control(self):
@@ -353,6 +390,7 @@ class RblTransition:
         reconciliation; a shared zone deny must not silently erase their policy.
         """
         plans=replays(plan.get('replay'))
+        uri=uri_plans(plan.get('uri'))
         if plans is None or 'native_policy' not in plan or 'exim' not in inventory:
             raise Conflict('Frozen native and engine RBL plans are required before applying')
         native=NativePolicy(plan['native_policy'])
@@ -362,25 +400,34 @@ class RblTransition:
             current=inventory.get(scope,{})
             if not isinstance(current.get('lists'),dict) or not isinstance(current.get('meta_rules'),dict):
                 raise Conflict('Current parsed RBL inventory is required before applying')
-            if any(not row['mapped'] and row['dns_allowed']
-                    for entry in current['lists'].values() for row in entry['rules']):
+            def covered(identifier,row):
+                modes={'uri-host-ip':['a'],'uri-nameserver-ip':['ns'],'uri-host-and-nameserver-ip':['a','ns']}.get(row.get('subject'))
+                candidate=uri[scope].plan['rules'].get(row['name']) if uri is not None else None
+                return (identifier=='spamhaus-zen' and candidate is not None and modes==candidate['modes'] and row['scores']==candidate['scores'])
+            if any(not row['mapped'] and row['dns_allowed'] and not covered(identifier,row)
+                    for identifier,entry in current['lists'].items() for row in entry['rules']):
                 raise Conflict('Active legacy RBL predicates require migration review before delegation')
             if set(current['meta_rules'])!=set(plans[scope].plan['rules']):
                 raise Conflict('Dependent RBL rules differ from the reviewed replay plan')
 
-    def apply(self,*,expected_revision,review_token):
+    def apply(self,*,expected_revision,review_token,reviewer=None,authorize=None):
+        reviewer=self.reviewer(reviewer)
+        if authorize is not None and not callable(authorize):raise EngineError('Invalid RBL authorization callback')
+        authorize=authorize or (lambda:None)
         if not isinstance(review_token,str) or not re.fullmatch(r'[a-f0-9]{32}',review_token):
             raise Conflict('A current RBL review token is required')
         with self.control():
             value=self.read()
             if not value or value['state'] not in ('prepared','active') or value.get('token')!=review_token:
                 raise Conflict('Prepare and review the current RBL change before applying')
+            if value.get('reviewer')!=reviewer:raise AccessDenied('RBL review belongs to a different administrator identity')
             self.consistent(value);plan,content,policy,_inventory=self.plan(expected_revision)
             if value.get('plan')!=plan:raise Conflict('RBL configuration changed since review; prepare again')
             self.require_migration(plan,_inventory)
             with self.store.locked() as directory:record=self.store._read(directory)
             if record is None or public(record)['revision']!=expected_revision:raise Conflict('RBL settings changed before access verification')
             RblAccess(self.settings).require(record)
+            authorize()
             if value['state']=='active':
                 current=self.runtime.status()
                 if current.get('verified') and current.get('revision')==expected_revision:
@@ -393,18 +440,20 @@ class RblTransition:
                 group=pwd.getpwnam('debian-spamd').pw_gid
                 source=self.source.read_bytes()
                 if hashlib.sha256(source).hexdigest()!=plan['stamp']['producer']:raise Conflict('RBL producer changed since review')
-                self.phase(value,'write-plugin');self.put(value,self.plugin,source,0o644,0)
+                authorize();self.phase(value,'write-plugin');self.put(value,self.plugin,source,0o644,0)
                 self.phase(value,'write-config');self.put(value,self.config,content,0o640,group)
                 verify(inspect('native')['dns_query_blocked'])
                 from .spamassassin import SpamAssassinControls
                 verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
-                for kind in ('native','owned'):self.restart(value,kind,services[kind])
+                for kind in ('native','owned'):
+                    authorize();self.restart(value,kind,services[kind])
                 current=acl.candidate(rbl_zones=plan['zones'],rbl_revision=expected_revision)
                 if current['native_sha256']!=plan['stamp']['source'] or current['content']!=policy:
                     raise Conflict('Native configuration changed before RBL policy publication')
-                self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
-                self.reload_exim(value,services['exim']);self.phase(value,'verifying')
-                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'),native_policy=plan.get('native_policy'))
+                authorize();self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
+                authorize();self.reload_exim(value,services['exim']);self.phase(value,'verifying')
+                applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'),
+                    native_policy=plan.get('native_policy'),uri=plan.get('uri'),authorize=authorize)
                 value.update(state='active',phase='complete');value.pop('token',None);self.save(value)
                 return applied
             except Exception as exc:self.failed(value,exc);raise

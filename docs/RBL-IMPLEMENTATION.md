@@ -887,3 +887,50 @@ resolve URI-dependent metas and differing native/owned URI-exclusion views, expo
 actual URI contributions/proposed aggregation in review, then complete public jobs,
 per-list current health, lifecycle/fresh defaults/recovery and installed acceptance.
 The full goal remains active; this is not installed Apply/SMTP/lifecycle completion.
+
+
+## Reviewed URI transition and distinct engine views — 2026-11-30
+
+Transition preparation now freezes both URI plans and returns their safe proposal.
+Its migration gate accepts only exact supported SBL/CSS URI names, subject modes
+and weights covered by those plans. Other active legacy predicates remain review
+errors; dependent expressions still pass their existing verifier. Apply passes the
+reviewed URI plans into runtime attestation instead of dropping those checks.
+
+For an already applied healthy runtime, preparation retains the original URI
+baseline enablement. The owned query-deny overlay is delegation, not a new admin
+opt-out. Rule names, predicates, modes and weights must still match. An old runtime
+without URI proof, changed source or unhealthy proof requires explicit Restore
+before preparing a different baseline. Runtime and source state are checked again
+before publishing the review. Stored disabled choices are not reset to defaults.
+
+Optional review bindings tie the token to its preparing administrator identity.
+A recreated account/different administrator cannot apply that review. The queued
+application layer must supply the live binding/callback when exposing these
+operations. Authorization can be rechecked before mutations/service actions and
+immediately before applied-receipt publication after probes. Revocation does not
+publish an active receipt. Root-only unbound controller use remains available for
+explicit installer/diagnostic flows; no public Apply API is exposed yet.
+
+The message snapshot now keeps separate verified owned/native URI host views.
+Each honors its own discovery exclusions and completeness; common peer/domain
+checks reuse the original message evidence. Views are validated before any query
+and receive detached copies, so one cannot alter the other's result. The broker
+uses the appropriate report for each engine's score and correction. Query flags
+refer to the original shared message query, not a second packet for another view.
+
+Final guarded subset:420 tests, zero skips. Actual source-only preparation passes
+the migration gate with six URI rules per engine, two native zones and no global
+file/service changes, using the existing private current-source candidate because
+the installed owned policy is the previously verified older renderer. This is not
+installed activation. A real SA skip-domain fixture produces distinct source
+views: owned DBL2.5 and native DBL4, with three total DNS lookups, preserving the
+excluded host. Unit/broker proofs additionally share peer/domain observations,
+refuse unbound views before packets, retain opt-outs under delegation, reject
+changed URI rules, enforce reviewer generation and refuse publication after
+revocation. Existing SMTP/URI/meta/key proofs remain green.
+
+Public prepare/apply/restore jobs and UI, URI-dependent meta reconciliation,
+visible URI contributions/proposed aggregation, current per-list mail health,
+lifecycle/fresh defaults/recovery and installed acceptance remain required.
+No shared service/configuration or live operation occurred. Goal active.

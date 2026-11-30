@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
-from clamshield.errors import ClamShieldError,Conflict,EngineError
+from clamshield.errors import AccessDenied,ClamShieldError,Conflict,EngineError
 from clamshield.rbl_policy import draft
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_transition import RblTransition
@@ -42,6 +42,48 @@ class FixtureTransition(RblTransition):
 
 @unittest.skipUnless(os.geteuid()==0,'Owned transition files require root')
 class TransitionTests(unittest.TestCase):
+    def test_review_token_is_bound_to_the_preparing_administrator_generation(self):
+        reviewer=dict(actor='admin',identity='original-generation')
+        review=self.controller.prepare(expected_revision=self.saved['revision'],reviewer=reviewer)
+        for binding in (None,reviewer|dict(identity='recreated-generation'),reviewer|dict(actor='other')):
+            with self.assertRaises(AccessDenied):self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],reviewer=binding)
+        self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists())
+        self.assertTrue(self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],reviewer=reviewer)['verified'])
+
+    def test_authorization_revoked_after_preparation_cannot_mutate_files_or_services(self):
+        review=self.prepare()
+        def revoked():raise AccessDenied('Administrator identity changed')
+        with self.assertRaises(AccessDenied):self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],authorize=revoked)
+        self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists());self.controller.runtime.suspend.assert_not_called()
+
+    def test_uri_baseline_survives_owned_dns_denies_without_resetting_admin_opt_outs(self):
+        from clamshield.rbl_uri_rules import UriRules
+        from test_rbl_inventory import catalog,rule
+        raw=catalog(rule('URI',[0,1.5,0,1.8],uri=dict(zone='zen.spamhaus.org',type='A',is_rhsbl=0,
+            subtest='2130706434-2130706434'),flags='net a'))
+        original=UriRules.from_catalog(raw);shadowed=deepcopy(raw);shadowed['dns_query_blocked']={'zen.spamhaus.org':1}
+        self.assertFalse(UriRules.from_catalog(shadowed).plan['rules']['URI']['enabled'])
+        self.assertTrue(self.controller.uri_baseline(shadowed,original).plan['rules']['URI']['enabled'])
+        disabled=UriRules.from_catalog(raw|dict(skip_uribl_checks=1))
+        self.assertFalse(self.controller.uri_baseline(shadowed,disabled).plan['rules']['URI']['enabled'])
+        shadowed['rules'][0]['scores'][1]=9
+        with self.assertRaises(Conflict):self.controller.uri_baseline(shadowed,original)
+
+    def test_reviewed_uri_plan_covers_only_its_exact_subject_scope_and_weights(self):
+        from test_rbl_uri_rules import plan as make_uri
+        original=self.controller.plan;uri=make_uri().plan
+        def supported(revision):
+            plan,content,policy,inventory=original(revision);plan['uri']={scope:uri for scope in ('native','owned')}
+            inventory['native']['lists']={'spamhaus-zen':{'rules':[dict(name='URL_SBL',mapped=False,dns_allowed=True,
+                subject='uri-host-ip',scores=[0,1.5,0,1.8])]}}
+            return plan,content,policy,inventory
+        self.controller.plan=supported
+        self.assertTrue(self.apply(self.prepare())['verified'])
+        self.assertEqual(uri,self.controller.runtime.activate.call_args.kwargs['uri']['native'])
+        plan,_cf,_policy,inventory=supported(self.saved['revision'])
+        inventory['native']['lists']['spamhaus-zen']['rules'][0]['subject']='other-envelope'
+        with self.assertRaises(Conflict):self.controller.require_migration(plan,inventory)
+
     def setUp(self):
         # Mutation parents must all be root-owned without writable ancestors.
         # /tmp intentionally fails that deployment rule even with a safe child.

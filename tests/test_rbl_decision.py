@@ -34,6 +34,35 @@ def request(**changes):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_two_engine_views_preserve_uri_exclusions_with_one_shared_peer_and_domain_query(self):
+        from test_rbl_subjects import evidence
+        current=policy('psbl','spamhaus-dbl');current['lists']['spamhaus-dbl']['scores']['phishing']=4
+        snapshot=Snapshot(current,{'spamhaus':'fixture-key'},REVISION)
+        def discovery(names):return evidence(schema=3,revision=REVISION,hosts_complete=True,hosts_reason=None,
+            domains=['example.org'],hosts=[dict(host=name,domain='example.org') for name in names])
+        def handler(data,name,*_):
+            if name.endswith('.surriel.com'):return reply(data,['127.0.0.2'])
+            if name.startswith('owned.'):return reply(data,rcode=3)
+            return reply(data,['127.0.1.4'] if name.startswith('native.') else ['127.0.1.2'])
+        with DnsFixture(handler) as dns:
+            views=snapshot.check_views(request(),dict(owned=discovery(['owned.example.org','shared.example.org']),
+                native=discovery(['native.example.org','shared.example.org'])),producer_sha256='b'*64,resolver=dns.resolver(),deadline=time.monotonic()+2)
+            self.assertEqual(4,len(dns.events))
+        self.assertAlmostEqual(5.2,views['owned']['score']);self.assertAlmostEqual(6.7,views['native']['score'])
+        self.assertEqual(['owned.example.org','shared.example.org'],views['owned']['context']['domains'])
+        self.assertEqual(['native.example.org','shared.example.org'],views['native']['context']['domains'])
+        self.assertEqual(views['owned']['checks'][0],views['native']['checks'][0])
+        views['native']['checks'][0]['observations'][0]['codes'].clear()
+        self.assertEqual(['127.0.0.2'],views['owned']['checks'][0]['observations'][0]['codes'])
+
+    def test_all_engine_views_are_bound_before_any_network_query(self):
+        from test_rbl_subjects import evidence
+        snapshot=Snapshot(policy('psbl'),{},REVISION)
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns:
+            with self.assertRaises(ClamShieldError):snapshot.check_views(request(),dict(owned=evidence(revision=REVISION),
+                native=evidence(revision='f'*64)),producer_sha256='b'*64,resolver=dns.resolver(),deadline=time.monotonic()+2)
+            self.assertEqual([],dns.events)
+
     def test_dbl_queries_full_hosts_and_keeps_host_truncation_incomplete(self):
         from test_rbl_subjects import evidence
         snapshot=Snapshot(policy('spamhaus-dbl'),{'spamhaus':'fixture-key'},REVISION)
