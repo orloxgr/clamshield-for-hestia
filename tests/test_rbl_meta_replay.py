@@ -123,6 +123,33 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(adjustment,result['adjustment'])
             self.assertEqual(code==3,result['complete'])
 
+    def test_pure_wrappers_do_not_make_first_match_or_disabled_coverage_incomplete(self):
+        plan=Replay(catalog(leaf('SC','s'),leaf('WL','w'),
+            meta('WRAP_SC','SC',['SC'],.01),meta('WRAP_WL','WL',['WL'],-.01)))
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns:
+            report=check(dns,'psbl','spamcop')
+            result=self.evaluate(plan,report,hits={'WRAP_SC':0,'WRAP_WL':0})
+            self.assertEqual(1,len(dns.events))
+        self.assertTrue(result['complete']);self.assertEqual(2,result['schema'])
+        self.assertTrue(all(row['truth'] is None and row['after']==0 for row in result['rules']))
+        # The report still says skipped, rather than pretending SpamCop was
+        # queried and negative; a genuinely failed selected check stays partial.
+        self.assertEqual('skipped-after-match',report['checks'][0]['observations'][1]['state'])
+        with DnsFixture(lambda data,*_:reply(data,rcode=2)) as dns:
+            self.assertFalse(self.evaluate(plan,check(dns,'spamcop'))['complete'])
+
+    def test_old_frozen_wrapper_corrections_keep_their_original_completeness(self):
+        plan=Replay(catalog(leaf('WL','w'),meta('WRAP_WL','WL',['WL'],-.01)))
+        evidence=dict(schema=1,plans=[plan.digest],score_set=1,complete=True,reason=None,engine_score=1.7,
+            counts={},weights={'WRAP_WL':-.01},hits={'WRAP_WL':0},charges={'WRAP_WL':0})
+        with DnsFixture(lambda data,*_:reply(data,rcode=3)) as dns:report=check(dns)
+        old=plan.correct(report,evidence,schema=1);current=plan.correct(report,evidence)
+        self.assertFalse(old['complete']);self.assertTrue(current['complete'])
+        self.assertEqual(old,validate_correction(old,report))
+        self.assertEqual(current,validate_correction(current,report))
+        altered=deepcopy(old);altered['complete']=True
+        with self.assertRaises(ClamShieldError):validate_correction(altered,report)
+
     def test_unexecuted_content_rule_is_unknown_even_when_engine_finished(self):
         plan=Replay(catalog(leaf('PSBL','p'),meta('NO_HEADER','PSBL && !HEADER',['PSBL','HEADER'])))
         with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns:

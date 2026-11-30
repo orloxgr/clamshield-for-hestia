@@ -154,12 +154,12 @@ class Replay:
                 raise ClamShieldError('RBL replay engine weight changed')
         return evidence
 
-    def correct(self,report,evidence,*,uri=None):
+    def correct(self,report,evidence,*,uri=None,schema=2):
         """Separate immutable correction, with its actual decision-time inputs."""
         evidence=self.bind(evidence);plan=self.plan
         result=self.evaluate(report,counts={name:evidence['counts'][name] for name in plan['inputs']},
             original_hits={name:evidence['hits'][name] for name in plan['rules']},score_set=evidence['score_set'],
-            engine_complete=evidence['reason']!='engine-incomplete',uri=uri)
+            engine_complete=evidence['reason']!='engine-incomplete',uri=uri,schema=schema)
         return result|dict(engine_score=evidence['engine_score'],corrected_score=evidence['engine_score']+result['adjustment'],
             plan=plan,evidence=evidence)
 
@@ -183,7 +183,7 @@ class Replay:
         if not outcomes or None in outcomes or group=='domain-blocklist' and not report['context']['domains_complete']:return None
         return 0
 
-    def evaluate(self,report,*,counts,original_hits,score_set,engine_complete,uri=None):
+    def evaluate(self,report,*,counts,original_hits,score_set,engine_complete,uri=None,schema=2):
         """Return a separate correction; do not rewrite original engine evidence.
 
         counts are trusted non-RBL hit counts, original_hits the actually charged
@@ -191,7 +191,8 @@ class Replay:
         Pure provider wrappers are removed, since root already counts the group.
         """
         report=validate_report(report);plan=self.plan
-        if (type(score_set) is not int or not 0<=score_set<=3 or type(engine_complete) is not bool or
+        if (type(schema) is not int or schema not in (1,2) or
+                type(score_set) is not int or not 0<=score_set<=3 or type(engine_complete) is not bool or
                 not isinstance(counts,dict) or set(counts)!=set(plan['inputs']) or
                 any(value is not None and (type(value) is not int or not 0<=value<=1000) for value in counts.values()) or
                 not isinstance(original_hits,dict) or set(original_hits)!=set(plan['rules']) or
@@ -222,8 +223,15 @@ class Replay:
             maximum=plan['rules'][winner['name']]['scores'][score_set] if winner else 0
             if winner:winner['after']=max(0,maximum-uri['score'])
             wrapper=dict(plan_sha256=uri['plan_sha256'],base_score=uri['score'],wrapper_score=maximum,score=max(uri['score'],maximum))
-        result=dict(schema=1,plan_sha256=self.digest,score_set=score_set,
-            complete=engine_complete and report['complete'] and (not self.uri_inputs or uri['complete']) and all(row['truth'] is not None for row in results),
+        # Pure category wrappers always contribute zero here: root already
+        # scored that group once. Their unqueried/disabled truth remains unknown
+        # in evidence, but does not make an otherwise complete correction fail.
+        # Mixed dependents still receive None and cannot manufacture absence
+        # points. URI wrappers still need truth for their max-once calculation.
+        # Schema1 retains the old decision-time completeness for saved records.
+        required=[row for row in results if schema==1 or row['kind']!='category-signal']
+        result=dict(schema=schema,plan_sha256=self.digest,score_set=score_set,
+            complete=engine_complete and report['complete'] and (not self.uri_inputs or uri['complete']) and all(row['truth'] is not None for row in required),
             adjustment=math.fsum(row['after']-row['before'] for row in results),rules=deepcopy(results))
         if wrapper is not None:result['uri']=wrapper
         return result
@@ -233,7 +241,7 @@ def validate_correction(value,report,*,uri=None):
     """Validate stored decision-time math without consulting today's settings."""
     if not isinstance(value,dict) or 'plan' not in value or 'evidence' not in value:
         raise ClamShieldError('Invalid frozen RBL correction')
-    plan=Replay.from_plan(value['plan']);expected=plan.correct(report,value['evidence'],uri=uri)
+    plan=Replay.from_plan(value['plan']);expected=plan.correct(report,value['evidence'],uri=uri,schema=value.get('schema'))
     try:
         actual=json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False)
         correct=json.dumps(expected,sort_keys=True,separators=(',',':'),allow_nan=False)
