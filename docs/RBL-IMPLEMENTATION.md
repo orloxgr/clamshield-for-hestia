@@ -1014,3 +1014,44 @@ service, package, public provider query or live operation occurred.
 Remaining full scope includes URI-dependent meta reconciliation, per-list passive
 mail observations, lifecycle/fresh-default/recovery behavior and installed guarded
 Apply/Restore/SMTP/native UI/install/update/uninstall acceptance. Goal active.
+
+## Per-list passive mail observations — 2026-11-30
+
+Settings -> RBLs now shows decision-time mail observations inside each provider
+accordion, separately from explicit access controls and applied/requested state.
+The latest assessment and last evaluated provider result remain distinct: a later
+skipped-after-match or inapplicable assessment does not erase the earlier provider
+result. Both remain visible even with identical timestamps. Positive-with-incomplete,
+negative, error, skipped and unknown states are not interchangeable. Domain checks
+retain one maximum and visibly incomplete discovery. Owned and native discovery
+views stay separate; an unrecorded engine source is labelled shared/unrecorded,
+not invented as ClamShield. Revisions and UTC timestamps are preserved.
+
+The collector requires a live generation-bound native administrator before and
+after its query. It validates retained frozen reports and returns only aggregate
+provider state, categories, reasons, timestamps and revision. No account, mailbox,
+message content, sender/peer/domain address, provider key or keyed query is returned.
+It performs no DNS or writes. Cleared decision records are excluded. Sampling is
+bounded to 200 recently recorded candidates before the visibility filter, a
+256 KiB detail cap, 2 MiB parsing budget and a 250 ms processing deadline. Limited,
+oversized and invalid evidence is disclosed. Missing evidence remains unknown;
+passive observations never confer current access or replace positive/negative tests.
+
+440 guarded current-source tests passed, zero skips. Twelve new tests cover
+unknown/no-DNS behavior, positive/negative/error distinction, skipped versus prior
+evaluation, equal timestamps, incomplete DBL maxima, separate/native/unrecorded
+views, stale revisions, invalid snapshots/dates, privacy, Clear visibility, row/
+byte/time bounds and forged/recreated administrator denial. Existing Exim/private
+SMTP, real SA producer/parser and loopback DNS proofs remain green.
+
+Additional actual read-only lab evidence used a native administrator discovered
+from Hestia roles and SQLite mode=ro/query_only, without Store initialization or
+schema migration: 200 visible recent records / 309438 parsed bytes, bounded sample,
+no invalid/oversized evidence and no new-runtime RBL observations. That is unknown
+coverage, not a passed access test. A localhost browser harness then verified the
+new accordion states from inert source-produced observations, including equal-time
+skipped versus last failed provider evaluation, unknown/unattempted access, and
+inactive revisions. This is source UI/query compatibility evidence, not installed
+activation or native-theme acceptance. No shared configuration/service/package or
+live operation occurred. Full goal remains active: URI-dependent metas, lifecycle/
+fresh-default/recovery behavior and guarded installed acceptance remain required.

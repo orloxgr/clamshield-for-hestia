@@ -41,6 +41,9 @@ class RblControls:
             access=self.access.status(draft['revision'] if draft else None),legacy=self.legacy(),
             transition=self.transition_status(context),activation_available=True,
             activation_note='Prepare a review of the saved draft, then apply it explicitly. Saving or preparing does not change running mail settings.')
+        from .rbl_mail_health import RblMailHealth
+        result['mail_observations']=RblMailHealth(self.audit,self.hestia).status(context,
+            applied['revision'] if applied and applied['state']=='active' else None)
         self.authorize(context);return result
 
     def create(self,context):

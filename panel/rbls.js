@@ -34,6 +34,24 @@
   const status=result.state==='testing'?'Interrupted or pending test — refresh status':result.state==='passed'?'Positive and negative controls passed':('Test failed: '+result.reason);
   return 'Access: '+status+' · '+date(result.finished||result.started)+(result.current?'':' · Older settings')+(result.state==='passed'&&!result.fresh?' · Expired':'');
  }
+ function mailObservations(parent,identifier){
+  const views=state.mail_observations?.lists?.[identifier]||{},labels={
+   listed:'Listed', 'listed-incomplete':'Listing recorded with incomplete coverage', 'not-listed':'Not listed',
+   incomplete:'Incomplete — unavailable checks add no points', 'skipped-after-match':'Not queried: an earlier list matched',
+   inapplicable:'No applicable provider check'};
+  let found=false;
+  for(const scope of ['owned','native','shared']){
+   const view=views[scope];if(!view?.latest)continue;found=true;
+   const engine=scope==='owned'?'ClamShield':scope==='native'?'Native':'Shared RBL (engine source unrecorded)';
+   for(const [kind,item] of [['Latest mail assessment',view.latest],['Last provider evaluation',view.evaluation]]){
+    if(!item||kind==='Last provider evaluation'&&view.latest.evaluated)continue;
+    paragraph(parent,engine+' / '+kind+': '+(labels[item.state]||item.state)+' · '+date(item.observed)+
+     (item.current?' · Applied revision':' · Older or inactive revision')+(item.reasons.length?' · '+item.reasons.join(', '):''));
+   }
+  }
+  if(!found)paragraph(parent,'Mail observations: unknown — no retained evidence in the recent sample.');
+  paragraph(parent,'Mail observations describe recorded decisions; they do not replace the access test or confirm current provider access.');
+ }
  function changed(){dirty=true;$('cs-rbl-save-status').textContent='Unsaved changes. Save before testing access.';renderTransition();}
  function renderLegacy(){
   const target=$('cs-rbl-legacy');target.replaceChildren();
@@ -87,6 +105,7 @@
    paragraph(details,info.requirements);
    paragraph(details,'Access test scope: '+info.test_scope+'. A successful test is not a license or a guarantee for every later query.');
    paragraph(details,'Applied: '+(state.applied_policy?((state.applied_policy.lists[info.id].enabled?'Enabled':'Disabled')+(state.runtime.verified?'':' · not currently verified')):'Legacy configuration — no new setup applied'));
+   mailObservations(details,info.id);
    const group=draft.policy.order[info.group];
    if(group.length>1){const select=node('select',undefined,{className:'form-select'});select.dataset.priority=info.id;
     group.forEach((_,index)=>select.append(node('option',String(index+1),{value:String(index+1)})));select.value=String(group.indexOf(info.id)+1);field(details,info.group==='ip-blocklist'?'IP blocklist priority':'Positive reputation priority',select);
@@ -106,6 +125,8 @@
    }));details.append(test,status);$('cs-rbl-lists').append(details);
   }
   dirty=false;$('cs-rbl-save-status').textContent='Saved draft loaded. Saving choices does not apply them to running mail checks.';
+  const sample=state.mail_observations?.sample;
+  if(sample)$('cs-rbl-save-status').textContent+=' Mail observations sample: '+sample.rows+' recently recorded visible decisions'+(sample.limited?' · bounded or incomplete sample':'')+(sample.rejected?' · '+sample.rejected+' invalid evidence record(s) ignored':'')+'.';
  }
  async function load(){feedback('Reading RBL status…');state=await request('rbl-status');loaded=true;render();feedback('Status refreshed.');}
  async function transition(action,fields={}){
