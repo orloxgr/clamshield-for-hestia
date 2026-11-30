@@ -12,7 +12,7 @@ from .rbl_runtime import RblRuntime
 from .rbl_settings import RblSettings
 from .rbl_transition import RblTransition
 
-TRANSITIONS=('rbl-prepare','rbl-apply','rbl-restore')
+TRANSITIONS=('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify')
 from .spamassassin import SpamAssassinControls,DEFAULTS,validate
 
 
@@ -139,13 +139,15 @@ class RblControls:
     def transition_status(self,context):
         context=self.administrator(context)
         with self.audit.connection() as db:
-            pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore') AND status IN ('queued','running') LIMIT 1").fetchone()
-            row=db.execute("SELECT id,action,status,error,result FROM maintenance WHERE owner=? AND identity=? AND action IN ('rbl-prepare','rbl-apply','rbl-restore') ORDER BY created DESC,id DESC LIMIT 1",self.audit.scope(context)).fetchone()
+            pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
+            row=db.execute("SELECT id,action,status,error,result FROM maintenance WHERE owner=? AND identity=? AND action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') ORDER BY created DESC,id DESC LIMIT 1",self.audit.scope(context)).fetchone()
         latest=dict(row) if row else None
         if latest:latest['result']=json.loads(latest['result']) if latest['result'] else None
         review=self.review(context)
+        from .rbl_verification import RblVerification
+        verification=RblVerification(self.settings).status()
         self.authorize(context)
-        return dict(pending=bool(pending),latest=latest,review=review)
+        return dict(pending=bool(pending),latest=latest,review=review,verification=verification)
 
     def review(self,context):
         """Only validated key-free projections leave the private journal."""
@@ -169,18 +171,23 @@ class RblControls:
     def queue_transition(self,context,action,revision=None,token=None,acknowledged=False):
         context=self.administrator(context)
         if action not in TRANSITIONS:raise ClamShieldError('Unsupported RBL transition')
-        if action!='rbl-restore':self.store.snapshot(expected_revision=revision)
+        if action not in ('rbl-restore','rbl-reverify'):self.store.snapshot(expected_revision=revision)
+        if action=='rbl-reverify':
+            from .rbl_verification import RblVerification
+            verification=RblVerification(self.settings).status()
+            if verification.get('token')!=token or verification.get('revision')!=revision or verification['state']!='review':
+                raise Conflict('Refresh the stopped runtime verification before retrying')
         if action=='rbl-apply':
             if acknowledged is not True:raise ClamShieldError('Review and acknowledge the proposed RBL setup before applying')
             reviewed=self.review(context)
             if not reviewed or token!=reviewed['review_token'] or revision!=reviewed['revision']:
                 raise Conflict('Prepare and review the current RBL setup before applying')
         payload={} if action=='rbl-restore' else dict(revision=revision)
-        if action=='rbl-apply':payload['review_token']=token
+        if action in ('rbl-apply','rbl-reverify'):payload['review_token']=token
         with RblTransition(self.settings).locked():
             self.authorize(context)
             with self.audit.connection() as db:
-                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore') AND status IN ('queued','running') LIMIT 1").fetchone()
+                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
             if pending:raise Conflict('An RBL operation is already queued or running; refresh its status')
             task=self.audit.enqueue_task(context,action,payload)
         return dict(task_id=task,queued=True,applied=False)
@@ -200,4 +207,9 @@ class RblControls:
                 reviewer=self.reviewer(context),authorize=authorize)
             return {key:result[key] for key in ('state','verified','revision','applied_at','unchanged') if key in result}
         if action=='rbl-restore':return controller.restore(authorize=authorize)
+        if action=='rbl-reverify':
+            from .rbl_verification import RblVerification
+            result=RblVerification(self.settings).retry(token=payload['review_token'],revision=payload['revision'],authorize=authorize)
+            if not result.get('verified'):raise ClamShieldError(result['message'])
+            return result
         raise ClamShieldError('Unsupported RBL transition')

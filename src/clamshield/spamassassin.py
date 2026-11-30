@@ -194,12 +194,12 @@ class SpamAssassinControls:
         self._trusted(self.base, directory=True)
 
     @contextmanager
-    def locked(self):
+    def locked(self,*,blocking=True):
         self.prepare()
         fd = os.open(self.settings.state / 'spamassassin.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             self._trusted(self.settings.state / 'spamassassin.lock')
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            fcntl.flock(fd, fcntl.LOCK_EX|(0 if blocking else fcntl.LOCK_NB))
             yield
         finally:
             os.close(fd)

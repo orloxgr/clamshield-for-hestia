@@ -527,8 +527,20 @@ intended shared key; the plugin does not guess. Reviews expire after ten minutes
 and are invalidated by a changed draft, source or administrator identity.
 Adoption preserves list switches, scores, priority and other keys. It does not
 test access or activate the new setup. Access tests must use the resulting saved
-revision. Public activation remains unavailable until the remaining legacy-rule
-migration and installed lifecycle acceptance are complete.
+revision. **Prepare RBL review** queues a review of the saved revision. Applying
+that reviewed setup is a separate explicit action; saving or adopting a key does
+not activate it. Installed lifecycle acceptance is still required before treating
+the new setup as release-ready.
+
+After owned native ACL regeneration, runtime verification uses the previously
+applied selection and keys, keeping a newer saved draft unchanged. It waits for
+existing mail/scanner service transitions before starting one local verification
+attempt. It does not restart services, enable providers or repeat provider access
+tests. Failed or interrupted verification stops in a visible review state; it is
+not automatically retried. **Verify existing applied setup** queues an explicit
+retry for that same applied revision. Changed source rules or ownership require
+review rather than adoption. Until verification succeeds, affected RBL coverage
+remains incomplete and a ClamShield check failure does not block native delivery.
 
 DNS query observations come from verified message scans. Provider-blocked replies
 and resolver error replies appear separately; neither adds administrative spam

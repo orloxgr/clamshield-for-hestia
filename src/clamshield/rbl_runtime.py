@@ -161,6 +161,12 @@ def require_capacity(record,zones,*,replay=None,native_policy=None,uri=None):
         raise EngineError('Reviewed RBL plans exceed applied storage capacity; reduce the plan before applying')
 
 
+def receipt_binding(value):
+    value=receipt(value)
+    if value is None:raise Conflict('No previously applied RBL snapshot is available')
+    return hashlib.sha256(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
 class RblRuntime:
     def __init__(self,settings,*,config=CONFIG,plugin=PLUGIN,source=SOURCE,native_list=Path('/etc/exim4/dnsbl.conf')):
         self.settings=settings;self.store=RblSettings(settings)
@@ -306,13 +312,7 @@ class RblRuntime:
         require_capacity(record,zones,replay=replay,native_policy=native_policy.plan if native_policy else None,uri=uri and {scope:plan.plan for scope,plan in uri.items()})
         deadline=time.monotonic()+60
         RblAccess(self.settings).require(record)
-        before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)
-        verify(inspect('native')['dns_query_blocked'])
-        from .spamassassin import SpamAssassinControls
-        verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
-        self._probe(expected_revision,before,deadline=deadline,replay=plans,uri=uri)
-        if self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)!=before:
-            raise Conflict('RBL runtime changed during activation proof')
+        before=self._attest(expected_revision,zones,plans,native_policy,uri,deadline=deadline)
         RblAccess(self.settings).require(record)
         value=dict(owner='clamshield',schema=1,state='active',record=record,revision=expected_revision,
             zones=zones,proof=before,applied_at=time.time())
@@ -324,6 +324,50 @@ class RblRuntime:
         with self.store.locked() as directory:
             if self.store._read(directory)!=record or self._read(directory)!=prior:
                 raise Conflict('RBL settings or applied state changed during verification')
+            self.store._write_json(directory,FILENAME,value)
+        return dict(state='active',revision=expected_revision,applied_at=value['applied_at'],verified=True)
+
+    def _attest(self,revision,zones,plans,native_policy,uri,*,deadline,frozen=False):
+        before=self.bound_capture(revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)
+        from .spamassassin import SpamAssassinControls
+        raw={'native':inspect('native'),'owned':inspect('owned',path=SpamAssassinControls(self.settings).active)}
+        for scope,catalog in raw.items():
+            verify(catalog['dns_query_blocked'])
+            if frozen:
+                from .rbl_transition import RblTransition
+                if Replay(catalog).plan!=plans[scope].plan:
+                    raise Conflict('Dependent RBL rules changed; review the new source before applying')
+                if catalog['skip_uribl_checks'] and any(row['enabled'] for row in uri[scope].plan['rules'].values()):
+                    raise Conflict('Administrator URI opt-out changed; review the new source')
+                RblTransition.uri_baseline(catalog,uri[scope])
+        self._probe(revision,before,deadline=deadline,replay=plans,uri=uri)
+        if self.bound_capture(revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)!=before:
+            raise Conflict('RBL runtime changed during activation proof')
+        return before
+
+    def reverify(self,*,expected_revision,expected_binding,authorize=None):
+        """Re-attest only the existing frozen selection; never apply a draft.
+
+        The earlier committed Apply established provider/key authorization. This
+        operation proves current local service/configuration bindings, not fresh
+        provider access, and does not issue provider control queries or opt in.
+        """
+        if authorize is not None and not callable(authorize):raise EngineError('Invalid RBL authorization callback')
+        if authorize is not None:authorize()
+        with self.store.locked() as directory:
+            prior=self._read(directory);draft=self.store._read(directory)
+            if (prior is None or prior['state']!='review' or prior['revision']!=expected_revision or
+                    receipt_binding(prior)!=expected_binding):raise Conflict('The applied RBL snapshot changed before verification')
+        if not {'replay','native_policy','uri'}<=set(prior):
+            raise Conflict('Restore and prepare a current RBL review before verifying older engine plans')
+        plans=replays(prior['replay']);native_policy=NativePolicy(prior['native_policy']);uri=uri_plans(prior['uri'])
+        require_capacity(prior['record'],prior['zones'],replay=prior['replay'],native_policy=prior['native_policy'],uri=prior['uri'])
+        before=self._attest(expected_revision,prior['zones'],plans,native_policy,uri,deadline=time.monotonic()+60,frozen=True)
+        value=receipt(dict(prior,state='active',proof=before))
+        if authorize is not None:authorize()
+        with self.store.locked() as directory:
+            if self._read(directory)!=prior or self.store._read(directory)!=draft:
+                raise Conflict('RBL state or saved draft changed during verification')
             self.store._write_json(directory,FILENAME,value)
         return dict(state='active',revision=expected_revision,applied_at=value['applied_at'],verified=True)
 

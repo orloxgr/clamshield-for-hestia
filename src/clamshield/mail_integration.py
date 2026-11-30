@@ -111,10 +111,10 @@ class MailIntegration:
         return (Path(__file__).resolve().parents[2]/'config/exim4-clamshield.conf').read_text()
 
     @contextmanager
-    def locked(self):
+    def locked(self,*,blocking=True):
         self.settings.prepare();path=self.settings.state/'mail-integration.lock'
         fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
-        try:trusted(path);fcntl.flock(fd,fcntl.LOCK_EX);yield
+        try:trusted(path);fcntl.flock(fd,fcntl.LOCK_EX|(0 if blocking else fcntl.LOCK_NB));yield
         finally:os.close(fd)
 
     @staticmethod
@@ -789,6 +789,7 @@ class MailIntegration:
                               not state(self.settings).get('acl_default_sha256'))
                     if previous and rbl is not None:raise Conflict('Applied RBL setup requires the native selector')
                     policy=None if previous else (native_acl_runtime.prepare(**rbl.options,publish=rbl.publish) if rbl is not None else native_acl_runtime.prepare())
+                    if rbl is not None:rbl.request_verification()
                     write(HOOK_INCLUDE,'local_scan_path = '+str(LIBRARY)+'\n',0o644)
                     return {'hook_enabled':True,'native_fallback':False,'native_acl':policy,**(rbl.result() if rbl is not None else {})}
                 except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):

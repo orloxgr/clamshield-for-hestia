@@ -1,4 +1,4 @@
 <?php
 $cs_operations=['rules-install'=>'Update YARA rules','rules-update'=>'Update YARA source','rules-options-save'=>'Apply website rule settings','yara-settings-save'=>'Apply YARA scanning settings','rules-build'=>'Prepare rule selection','rules-activate'=>'Apply rule selection','rules-rollback'=>'Restore previous rules','rules-fetch'=>'Update custom rules','rules-web-hosting'=>'Update web rules','signatures-update'=>'Update signatures','signatures-activate'=>'Apply cached signatures','signatures-rollback'=>'Restore signatures','spamassassin-save'=>'Apply SpamAssassin settings','rbl-legacy-save'=>'Apply existing DNS settings','resources-save'=>'Apply resource limits','website-engine-start'=>'Start website ClamAV','website-engine-stop'=>'Stop website ClamAV'];
-$cs_operations+=['rbl-prepare'=>'Prepare RBL review','rbl-apply'=>'Apply new RBL setup','rbl-restore'=>'Restore previous RBL handling'];
+$cs_operations+=['rbl-prepare'=>'Prepare RBL review','rbl-apply'=>'Apply new RBL setup','rbl-restore'=>'Restore previous RBL handling','rbl-reverify'=>'Verify existing RBL runtime'];
 ?>

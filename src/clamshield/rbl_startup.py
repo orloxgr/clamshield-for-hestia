@@ -56,3 +56,9 @@ class RblStartup:
 
     def result(self):
         return dict(rbl_revision=self.options['rbl_revision'],rbl_verification_required=self.applied is not None and self.applied['state']!='restored')
+
+    def request_verification(self):
+        if self.applied is None or self.applied['state']=='restored':return None
+        from .rbl_verification import RblVerification
+        verification=RblVerification(self.controller.settings);verification.controller=self.controller
+        return verification.request()

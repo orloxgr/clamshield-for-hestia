@@ -24,6 +24,20 @@ class Maintenance:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'busy': True}
+            from .rbl_verification import RblVerification
+            try:verification=RblVerification(self.settings).once()
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):
+                self.store.notify('@admin','','maintenance.failed','rbl-runtime',
+                    {'message':'RBL verification state needs review; no automatic retry was made'},'rbl-verification-invalid-state')
+                verification=None
+            if verification and verification.get('worked'):
+                context=dict(actor='clamshield-maintenance',owner='@admin',identity='')
+                self.store.audit(context,'rbl.verification_cancelled' if verification.get('cancelled') else 'rbl.runtime_verified' if verification['verified'] else 'rbl.verification_failed','rbl-runtime',
+                    {key:verification[key] for key in ('token','revision','reason')})
+                if not verification['verified'] and not verification.get('cancelled'):
+                    self.store.notify('@admin','','maintenance.failed','rbl-runtime',
+                        {'message':verification['message']},'rbl-verification:'+verification['token'])
+                return dict(worked=True,rbl_verification=verification['state'])
             from .native_dnsbl_health import NativeDnsblHealth
             try:NativeDnsblHealth(self.settings,self.store).publish()
             except (OSError,ValueError,sqlite3.Error,ClamShieldError):
@@ -110,7 +124,7 @@ class Maintenance:
                     result=(manager.apply_content(task['payload']['policy'],expected_revision=task['payload']['revision'])
                             if task['payload'].get('scope')=='content' else manager.apply(task['payload']['policy']))
                     self.store.audit(context, 'spamassassin.applied', 'server', {'revision': result['revision']})
-                elif task['action'] in ('rbl-prepare','rbl-apply','rbl-restore'):
+                elif task['action'] in ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify'):
                     from .rbl_controls import RblControls
                     result=RblControls(self.settings,self.store,self.hestia).run_transition(context,task['action'],task['payload'])
                 elif task['action']=='rbl-legacy-save':

@@ -105,6 +105,7 @@ class RblDetachTests(unittest.TestCase):
             startup.return_value.guarded.return_value=nullcontext(rbl)
             result=self.controller.startup()
         prepare.assert_called_once_with(**rbl.options,publish=rbl.publish);clear.assert_not_called();rbl.clear.assert_not_called()
+        rbl.request_verification.assert_called_once()
         guard.assert_called_once_with(check_configuration=False,startup=True)
         self.assertTrue(result['hook_enabled']);self.assertTrue(result['rbl_verification_required'])
         self.assertTrue((runtime/'hook.conf').exists())
@@ -120,8 +121,23 @@ class RblDetachTests(unittest.TestCase):
             startup.return_value.guarded.return_value=nullcontext(rbl)
             result=self.controller.startup()
         self.assertFalse(result['hook_enabled']);rbl.clear.assert_called_once();clear.assert_not_called()
+        rbl.request_verification.assert_not_called()
         prepare.assert_called_once_with(**rbl.options,publish=rbl.publish)
         self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private failure',str(result))
+
+    def test_verification_queue_failure_cannot_publish_the_native_hook(self):
+        self.controller.enable();runtime=self.settings.state/'native-runtime';runtime.mkdir();rbl=Mock();rbl.options={}
+        rbl.request_verification.side_effect=EngineError('private request failure')
+        with patch('clamshield.mail_integration.HOOK_RUNTIME',runtime), \
+                patch('clamshield.mail_integration.HOOK_INCLUDE',runtime/'hook.conf'), \
+                patch.object(self.controller,'guard',return_value={'guarded':True}), \
+                patch('clamshield.rbl_startup.RblStartup') as startup, \
+                patch('clamshield.native_acl_runtime.clear_policy') as clear, \
+                patch('clamshield.native_acl_runtime.prepare',return_value={}):
+            startup.return_value.guarded.return_value=nullcontext(rbl)
+            result=self.controller.startup()
+        self.assertFalse(result['hook_enabled']);rbl.clear.assert_called_once();clear.assert_not_called()
+        self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private request failure',str(result))
 
 
 if __name__=='__main__':unittest.main()

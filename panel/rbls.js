@@ -147,7 +147,17 @@
   const target=$('cs-rbl-transition');target.replaceChildren();if(!state?.activation_available)return;
   target.append(node('h3','Review and apply'));
   const current=state.transition||{},task=current.latest;
-  if(task)paragraph(target,'Latest operation: '+({'rbl-prepare':'Prepare review','rbl-apply':'Apply new setup','rbl-restore':'Restore previous handling'}[task.action]||task.action)+' · '+task.status+(task.error?' · '+task.error:''));
+  const verification=current.verification;
+  if(verification&&verification.state!=='not-requested'){
+   paragraph(target,'Runtime verification: '+verification.message+' · '+date(verification.finished||verification.started||verification.requested)+
+    (verification.revision===state.runtime.revision?'':' · Earlier applied revision'));
+   if(verification.state==='review'&&verification.revision===state.runtime.revision){
+    const retry=node('button','Verify existing applied setup',{type:'button',className:'button',disabled:!!current.pending});
+    retry.addEventListener('click',()=>run(retry,()=>transition('rbl-reverify',{revision:verification.revision,review_token:verification.token})));target.append(retry);
+    paragraph(target,'This verifies the previously applied choices and keeps the saved draft unchanged. It does not activate new providers or repeat a provider access test.');
+   }
+  }
+  if(task)paragraph(target,'Latest operation: '+({'rbl-prepare':'Prepare review','rbl-apply':'Apply new setup','rbl-restore':'Restore previous handling','rbl-reverify':'Verify existing runtime'}[task.action]||task.action)+' · '+task.status+(task.error?' · '+task.error:''));
   paragraph(target,'Apply and Restore briefly restart both spam scanners and reload the owned mail integration. Unavailable ClamShield checks use native delivery and remain incomplete. Restore keeps saved choices and provider keys.');
   const prepare=node('button','Prepare RBL review',{type:'button',className:'button',disabled:!state.draft||dirty||!!current.pending});
   prepare.addEventListener('click',()=>run(prepare,()=>transition('rbl-prepare',{revision:state.draft.revision})));target.append(prepare);
