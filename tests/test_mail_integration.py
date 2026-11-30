@@ -147,6 +147,8 @@ class IntegrationTests(unittest.TestCase):
                 with self.assertRaises(EngineError):controller.restart_native()
 
     def setUp(self):
+        verification=patch('clamshield.rbl_verification.RblVerification')
+        verification.start().return_value.once.return_value=None;self.addCleanup(verification.stop)
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         root=Path(self.temp.name)
         self.library=root/'owned-mail/local_scan.so';self.library.parent.mkdir()

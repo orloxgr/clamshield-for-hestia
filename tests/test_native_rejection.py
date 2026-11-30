@@ -122,6 +122,10 @@ class NativeRejectionTests(unittest.TestCase):
         from clamshield.atomic import write_json
         manager=MailIntegration(self.settings,None,self.native)
         manager.drain=Mock();manager.phase=Mock(side_effect=EngineError('stop before detach'))
+        # finish_disabled now stops native children before detachment. This
+        # ordering fixture must never reach the host's actual service manager.
+        manager.stop_native=Mock();manager.restart_native=Mock()
+        manager.system=Mock(side_effect=AssertionError('No real service operations in an ordering fixture'))
         manager.ensure_fallback_drained=Mock()  # This ordering fixture owns no native mail queue.
         activation=self.settings.state/'native-rejection-activation.json'
         write_json(activation,dict(code_generation='fixture',phase='active'))
@@ -130,6 +134,7 @@ class NativeRejectionTests(unittest.TestCase):
             with self.assertRaises(EngineError):manager.finish_disabled({},dict(phase='disabled'))
         self.assertTrue(self.flag.exists());self.assertTrue(self.reject)
         self.assertFalse(activation.exists())
+        manager.stop_native.assert_called_once_with();manager.system.assert_not_called()
 
     def test_existing_enabled_server_defaults_delegate_once_after_update_without_retry_loop(self):
         from clamshield.mail_integration import MailIntegration

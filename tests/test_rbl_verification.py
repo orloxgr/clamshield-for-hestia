@@ -24,6 +24,14 @@ class VerificationTests(unittest.TestCase):
 
     def setUp(self):
         self.setUp_base()
+        # Keep the real nonblocking lock, but bind preparation to private
+        # configuration rather than /etc/clamshield/spamassassin.
+        self.spam_controls=SpamAssassinControls(self.settings,base=self.root/'spamassassin')
+        private_base=self.spam_controls.base
+        class FixtureControls(SpamAssassinControls):
+            def __init__(self,settings):super().__init__(settings,base=private_base)
+        replacement=patch('clamshield.spamassassin.SpamAssassinControls',FixtureControls)
+        replacement.start();self.addCleanup(replacement.stop)
         self.saved=self.store.save(self.saved['policy'],expected_revision=self.saved['revision'],credentials={'spamrats':'original-fixture-key'})
         self.apply(self.prepare());runtime=FixtureRuntime(self.settings)
         raw=catalog();raw['dns_query_blocked']=dict.fromkeys(ZONES,1);self.raw=raw
@@ -88,7 +96,7 @@ class VerificationTests(unittest.TestCase):
 
     def test_busy_mail_and_spam_locks_do_not_start_an_attempt_or_hold_the_other_lock(self):
         self.pending()
-        for lock in (MailIntegration(self.settings,None,None).locked,SpamAssassinControls(self.settings).locked):
+        for lock in (MailIntegration(self.settings,None,None).locked,self.spam_controls.locked):
             with lock():self.assertIsNone(self.manager.once())
             self.assertEqual('pending',self.manager.status()['state']);self.assertIsNone(self.manager.status()['started'])
         self.assertEqual(self.initial_probes,self.runtime.probes);self.assertTrue(self.manager.once()['verified'])
