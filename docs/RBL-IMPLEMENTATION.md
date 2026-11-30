@@ -1055,3 +1055,40 @@ inactive revisions. This is source UI/query compatibility evidence, not installe
 activation or native-theme acceptance. No shared configuration/service/package or
 live operation occurred. Full goal remains active: URI-dependent metas, lifecycle/
 fresh-default/recovery behavior and guarded installed acceptance remain required.
+
+## RBL restoration before mail detachment — 2026-11-30
+
+Disable now restores the owned RBL overlay while the native hook and both spam
+scanners are still available, then holds the RBL transition lock before the mail
+integration lock until detachment finishes. Prepared reviews are retired too.
+A new RBL state appearing between restoration and lock acquisition refuses mail
+detachment. An uncertain restore or untracked RBL files prevent changes to the
+mail hook/services; the code does not delete foreign files or repeat a failed RBL
+service action. Recovery of a committed disable uses the same restoration order,
+and validates the mail journal before invoking any RBL operation. The root
+uninstaller's existing detachment route therefore uses this same path. Saved
+provider policy, credentials and a newer unapplied draft survive restoration.
+
+502 guarded current-source tests passed, zero skips. The subset now includes all
+existing mail integration tests, eight new RBL lifecycle/order tests and one new
+real-private-storage restoration test preserving a changed saved key/draft byte
+for byte. The new lifecycle tests use the real integration controller/journals and
+an explicit fake RBL/service controller to check restore-before-drain/stop, review
+retirement, uncertainty, a concurrent new state, untracked data, committed disable
+recovery, invalid journal denial and root-uninstaller detachment. Those are source
+controller proofs, not installed service interruption/Exim reload acceptance.
+The private archive now includes the owned Exim service drop-in required by these
+existing integration tests; an initial missing-fixture-file failure was corrected
+in the test packaging rather than bypassing those tests. Existing actual private
+Exim/SMTP, real SA/DNS/parser and read-only installed health proofs remain green.
+
+Update handover is still required. It must preserve the frozen active record
+separately from any newer saved draft; replaying Apply against the current draft
+would activate choices the administrator has not approved. Ordinary package Exim
+reload/startup currently regenerates the owned ACL without the applied RBL recipe;
+that path needs integration with the handover/re-attestation. The RBL controller's
+explicit reload already uses HUP without the package reload generator, so this
+remaining issue must not be confused with that reviewed Apply/Restore step.
+Fresh defaults, URI-dependent metas and full installed lifecycle/native UI/SMTP
+acceptance also remain required. No shared configuration/service/package or live
+operation occurred. Goal remains active.

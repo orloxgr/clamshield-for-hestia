@@ -17,6 +17,7 @@ from .mail_adapter import MailAdapter,native,trusted,sha,bounded
 from .mail_runtime import read,state,mode,fingerprint,submission_guard
 from .mail_bridge import process_start
 from .native_acl_runtime import DEFAULT,selector_text,verify_selector
+from .rbl_transition import RblTransition
 
 LIBRARY=Path('/opt/clamshield-mail/local_scan.so')
 MACRO=Path('/etc/exim4/exim4.conf.localmacros')
@@ -655,7 +656,11 @@ class MailIntegration:
                 raise
 
     def disable(self):
-        with self.locked():
+        rbl=self.restore_rbl()
+        # Match the RBL controller's lock order. A review/apply cannot publish
+        # between the final RBL check and detaching its mail services.
+        with rbl.locked(),self.locked():
+            self.require_rbl_restored(rbl)
             current=state(self.settings)
             if self.journal.exists():
                 transaction=self.transaction()
@@ -700,11 +705,26 @@ class MailIntegration:
                 elif not transaction.get('committed'):self.rollback(transaction)
                 raise
 
+    def restore_rbl(self):
+        """Restore while both scanners and the native hook are still available."""
+        rbl=RblTransition(self.settings);current=rbl.read()
+        if (current and current['state']!='restored') or rbl.runtime.required():rbl.restore()
+        return rbl
+
+    @staticmethod
+    def require_rbl_restored(rbl):
+        current=rbl.read()
+        if rbl.runtime.required() or current and current['state']!='restored':
+            raise Conflict('RBL state changed before mail detachment; restore it before disabling mail integration')
+
     def recover(self):
-        with self.locked():
+        transaction=self.transaction()
+        rbl=self.restore_rbl() if transaction and transaction['action']=='disable' else RblTransition(self.settings)
+        with rbl.locked(),self.locked():
             transaction=self.transaction()
             if transaction is None:return {'recovered':False}
             if transaction.get('owner')!='clamshield' or transaction.get('schema')!=1:raise EngineError('Invalid mail integration recovery journal')
+            if transaction['action']=='disable':self.require_rbl_restored(rbl)
             if transaction.get('committed'):
                 method={'enable':self.finish_active,'disable':self.finish_disabled,'refresh':self.finish_refresh}[transaction['action']]
                 method(transaction,transaction['target'])

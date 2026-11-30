@@ -42,6 +42,14 @@ class FixtureTransition(RblTransition):
 
 @unittest.skipUnless(os.geteuid()==0,'Owned transition files require root')
 class TransitionTests(unittest.TestCase):
+    def test_restoration_preserves_saved_policy_keys_and_pending_unapplied_draft(self):
+        self.apply(self.prepare())
+        changed=self.store.save(self.saved['policy'],expected_revision=self.saved['revision'],credentials={'spamrats':'saved-fixture-key'})
+        before=(self.state/'rbl-settings.json').read_bytes()
+        self.controller.restore()
+        self.assertEqual(before,(self.state/'rbl-settings.json').read_bytes())
+        self.assertEqual(changed,self.store.read());self.assertFalse(self.controller.config.exists())
+
     def test_applied_storage_budget_is_checked_before_files_services_and_access_queries(self):
         from test_rbl_runtime import oversized_uri_plans
         original=self.controller.plan
