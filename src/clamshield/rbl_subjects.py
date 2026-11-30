@@ -1,6 +1,7 @@
 """Bound verified URI discovery from either authenticated SpamAssassin path."""
 from copy import deepcopy
 import hashlib
+import ipaddress
 import json
 import re
 
@@ -11,12 +12,31 @@ from .rbl_sa import ZONES
 
 PREFIX = 'CLAMSHIELD-RBL/1 '
 ZONES_SHA256 = hashlib.sha256(('\n'.join(ZONES) + '\n').encode('ascii')).hexdigest()
+REASONS={'delegation-unverified','parser-incomplete','discovery-limit','invalid-domain'}
+
+
+def validate_hosts(value):
+    if (not isinstance(value,list) or len(value)>DOMAIN_LIMIT or any(not isinstance(row,dict) or set(row)!={'host','domain'} for row in value)):
+        raise ClamShieldError('Invalid RBL URI host discovery')
+    names=[]
+    for row in value:
+        host=row['host'];base=row['domain']
+        if not isinstance(host,str) or not 1<=len(host)<=253 or host!=host.lower():raise ClamShieldError('Invalid RBL URI host')
+        try:address=ipaddress.ip_address(host)
+        except ValueError:
+            if (domain(host)!=host or not isinstance(base,str) or domain(base)!=base or
+                    not (host==base or host.endswith('.'+base))):raise ClamShieldError('Invalid RBL URI host/domain binding')
+        else:
+            if base is not None or getattr(address,'scope_id',None) is not None:raise ClamShieldError('Invalid IP-literal URI binding')
+        names.append(host)
+    if names!=sorted(set(names)):raise ClamShieldError('Duplicate or unordered RBL URI hosts')
+    return deepcopy(value)
 
 
 def validate(value, *, revision=None, producer_sha256=None, require_delegation=False):
-    if (not isinstance(value, dict) or set(value)-{'meta'} != {'schema', 'revision', 'producer_sha256',
+    if (not isinstance(value, dict) or set(value)-{'meta','hosts','hosts_complete','hosts_reason'} != {'schema', 'revision', 'producer_sha256',
             'zones_sha256', 'delegated', 'complete', 'reason', 'domains'} or
-            type(value['schema']) is not int or value['schema'] != (2 if 'meta' in value else 1) or
+            type(value['schema']) is not int or value['schema'] != (3 if 'hosts' in value else 2 if 'meta' in value else 1) or
             type(value['delegated']) is not bool or type(value['complete']) is not bool):
         raise ClamShieldError('Invalid RBL URI discovery')
     for key in ('revision', 'producer_sha256', 'zones_sha256'):
@@ -30,19 +50,33 @@ def validate(value, *, revision=None, producer_sha256=None, require_delegation=F
         if value['reason'] is not None or not value['delegated']:
             raise ClamShieldError('Incomplete RBL URI discovery cannot be clean')
     elif (not isinstance(value['reason'], str) or value['reason'] not in
-          {'delegation-unverified', 'parser-incomplete', 'discovery-limit', 'invalid-domain'}):
+          REASONS):
         raise ClamShieldError('Invalid RBL URI discovery status')
     if not value['delegated'] and value['reason'] != 'delegation-unverified':
         raise ClamShieldError('Invalid RBL URI delegation status')
+    if any(key in value for key in ('hosts','hosts_complete','hosts_reason')):
+        if not {'hosts','hosts_complete','hosts_reason'}<=set(value) or type(value['hosts_complete']) is not bool:
+            raise ClamShieldError('Invalid RBL URI host status')
+        if value['hosts_complete']:
+            if value['hosts_reason'] is not None or not value['delegated'] or value['reason']=='parser-incomplete':
+                raise ClamShieldError('Incomplete URI host discovery cannot be clean')
+        elif not isinstance(value['hosts_reason'],str) or value['hosts_reason'] not in REASONS:
+            raise ClamShieldError('Invalid RBL URI host coverage')
+        if not value['delegated'] and value['hosts_reason']!='delegation-unverified':raise ClamShieldError('Invalid URI host delegation')
+        validate_hosts(value['hosts'])
     if 'meta' in value:
         from .rbl_meta_evidence import validate as validate_meta
         validate_meta(value['meta'])
         if value['meta']['reason']=='engine-incomplete' and value['complete']:
             raise ClamShieldError('Incomplete RBL engine evidence cannot prove complete discovery')
+        if value['meta']['reason']=='engine-incomplete' and value.get('hosts_complete'):
+            raise ClamShieldError('Incomplete RBL engine evidence cannot prove complete host discovery')
     subjects = value['domains']
     if (not isinstance(subjects, list) or len(subjects) > DOMAIN_LIMIT or
             any(domain(subject) != subject for subject in subjects) or subjects != sorted(set(subjects))):
         raise ClamShieldError('Invalid RBL URI domains')
+    if value['complete'] and any(row['domain'] is not None and row['domain'] not in subjects for row in value.get('hosts',[])):
+        raise ClamShieldError('URI host domain is absent from complete domain discovery')
     return deepcopy(value)
 
 

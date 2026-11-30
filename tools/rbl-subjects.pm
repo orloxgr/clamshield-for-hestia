@@ -7,6 +7,7 @@ use Mail::SpamAssassin::Conf;
 use JSON::PP;
 use Digest::SHA qw(sha256_hex);
 use Scalar::Util qw(looks_like_number);
+use Socket qw(AF_INET AF_INET6 inet_pton);
 our @ISA = qw(Mail::SpamAssassin::Plugin);
 my $producer_sha256;
 {
@@ -165,7 +166,7 @@ sub subjects {
   my $proven = delegated($pms);
   my $reason = !$proven ? 'delegation-unverified' :
     ($pms->{rule_errors} || $pms->{deadline_exceeded}) ? 'parser-incomplete' : undef;
-  my %domains;
+  my (%domains,%hosts);
   # Use SA's MIME/HTML decoding, redirector handling and registry boundaries.
   # Never parse raw headers into an IP identity or export URI paths/query text.
   my $uris = $pms->{uri_detail_list_run} ? $pms->get_uri_detail_list() : undef;
@@ -174,41 +175,68 @@ sub subjects {
   if (ref($uris) ne 'HASH') { $reason //= 'invalid-domain'; $uris = {}; }
   my @uris = sort keys %$uris;
   if (@uris > 10000) { $reason //= 'discovery-limit'; $#uris = 9999; }
+  my $host_reason=$reason;
   my $skip = $conf->{uridnsbl_skip_domains} // {};
   for my $uri (@uris) {
     next if $conf->{uridnsbl_skip_mailto} && $uri =~ /\Amailto:/i;
     my $info = $uris->{$uri};
     if (ref($info) ne 'HASH' || ref($info->{hosts}) ne 'HASH' || !keys(%{$info->{hosts}})) {
       $reason //= 'invalid-domain' if $uri =~ /\Ahttps?:\/\//i;
+      $host_reason //= 'invalid-domain' if $uri =~ /\Ahttps?:\/\//i;
       next;
     }
     for my $host (keys %{$info->{hosts}}) {
       my $domain = $info->{hosts}->{$host};
-      # IP-literal links are not eligible for DBL domain queries.
-      next if $host =~ /\A[0-9.]+\z/ || $host =~ /:/;
-      if (!valid_domain($domain)) { $reason //= 'invalid-domain'; next; }
+      # Literal IPs are URI-host subjects, never DBL domain inputs or sender IPs.
+      if ($host =~ /\A[0-9.]+\z/ || $host =~ /:/) {
+        my $ip=lc($host);$ip =~ s/\A\[|\]\z//g;
+        next if $skip->{lc($host)} || $skip->{$ip};
+        if (defined(inet_pton($ip =~ /:/ ? AF_INET6 : AF_INET,$ip))) {$hosts{$ip}=undef;}
+        else {$host_reason //= 'invalid-domain';}
+        next;
+      }
+      if (!valid_domain($domain) || !valid_domain($host) || !($host eq $domain || $host =~ /\.\Q$domain\E\z/)) {
+        $reason //= 'invalid-domain';$host_reason //= 'invalid-domain';next;
+      }
       next if $skip->{lc($host)} || $skip->{$domain};
       $domains{$domain} = 1;
+      $hosts{$host}=$domain;
     }
   }
   my @domains = sort keys %domains;
   if (@domains > 20) { $reason //= 'discovery-limit'; $#domains = 19; }
+  my @hosts=sort keys %hosts;
+  if (@hosts>20) {$host_reason //= 'discovery-limit';$#hosts=19;}
   my $result={
-    schema=>1, revision=>$conf->{clamshield_rbl_revision} // '',
+    schema=>3, revision=>$conf->{clamshield_rbl_revision} // '',
     producer_sha256=>$producer_sha256,
     zones_sha256=>sha256_hex(join("\n", sort keys %$zones)."\n"),
     delegated=>$proven ? JSON::PP::true : JSON::PP::false,
     complete=>defined($reason) ? JSON::PP::false : JSON::PP::true,
     reason=>$reason, domains=>\@domains,
+    hosts=>[map {{host=>$_,domain=>$hosts{$_}}} @hosts],
+    hosts_complete=>defined($host_reason) ? JSON::PP::false : JSON::PP::true,hosts_reason=>$host_reason,
   };
   my $meta=replay($pms);
-  if (defined($meta)) {$result->{schema}=2;$result->{meta}=$meta;}
+  if (defined($meta)) {$result->{meta}=$meta;}
   my $encoded=JSON::PP->new->canonical->ascii->encode($result);
   if (length($encoded)>8000 && defined($meta)) {
     # Stay inside the existing native transport bound. Never truncate counts
     # and pretend missing fields were negative; preserve a fixed failure state.
     $meta->{$_}={} for qw(counts weights hits charges);
     $meta->{complete}=JSON::PP::false;$meta->{reason}='evidence-limit';
+    $encoded=JSON::PP->new->canonical->ascii->encode($result);
+  }
+  # Keep the existing native8192-byte transport bound. Truncating discovery
+  # changes its explicit coverage, never turns omitted hosts into negatives.
+  while (length($encoded)>8000 && @{$result->{hosts}}) {
+    pop @{$result->{hosts}};$result->{hosts_complete}=JSON::PP::false;
+    $result->{hosts_reason} //= 'discovery-limit';
+    $encoded=JSON::PP->new->canonical->ascii->encode($result);
+  }
+  while (length($encoded)>8000 && @{$result->{domains}}) {
+    pop @{$result->{domains}};$result->{complete}=JSON::PP::false;
+    $result->{reason} //= 'discovery-limit';
     $encoded=JSON::PP->new->canonical->ascii->encode($result);
   }
   return $encoded;

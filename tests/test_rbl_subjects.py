@@ -12,6 +12,26 @@ def evidence(**changes):
 
 
 class SubjectTests(unittest.TestCase):
+    def test_full_hosts_and_literal_ips_are_distinct_from_trimmed_domains(self):
+        original=evidence(schema=3,hosts=[dict(host='8.8.8.8',domain=None),dict(host='sub.example.org',domain='example.org')],hosts_complete=True,hosts_reason=None)
+        result=validate(original);original['hosts'].clear()
+        self.assertEqual(2,len(result['hosts']));self.assertEqual(['example.org'],result['domains'])
+        for hosts in ([dict(host='https://example.org/private?key=secret',domain='example.org')],
+                [dict(host='other.example.net',domain='example.org')],[dict(host='8.8.8.8',domain='example.org')],
+                [dict(host='EXAMPLE.org',domain='example.org')],[dict(host='sub.example.org',domain=None)],
+                [dict(host='a.example.net',domain='example.net')],[dict(host='fe80::1%eth0',domain=None)],
+                [dict(host='a.example.org',domain='example.org')]*2):
+            with self.subTest(hosts=hosts),self.assertRaises(ClamShieldError):validate(dict(result,hosts=hosts))
+
+    def test_host_coverage_is_independent_but_never_fabricates_parser_success(self):
+        value=evidence(schema=3,hosts=[],hosts_complete=False,hosts_reason='discovery-limit')
+        result=validate(value);self.assertTrue(result['complete']);self.assertFalse(result['hosts_complete'])
+        for changes in (dict(hosts_complete=True),dict(hosts_reason='private raw error'),dict(hosts_complete=1),
+                dict(schema=2),dict(complete=False,reason='parser-incomplete',hosts_complete=True,hosts_reason=None)):
+            with self.subTest(changes=changes),self.assertRaises(ClamShieldError):validate(value|changes)
+        missing=dict(value);missing.pop('hosts_reason')
+        with self.assertRaises(ClamShieldError):validate(missing)
+
     def test_valid_bound_metadata_is_detached_and_private_paths_are_not_accepted(self):
         original=evidence()
         result=validate(original,revision='a'*64,producer_sha256='b'*64,require_delegation=True)

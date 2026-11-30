@@ -786,3 +786,49 @@ Existing native SMTP, packet suppression, maximum DBL and key/privacy tests rema
 covered. No shared configuration/service, provider key/query or live server changed.
 Public Apply remains unavailable. Remaining URI reconciliation, public transitions,
 health, lifecycle/default/recovery wiring and installed acceptance remain required.
+
+
+## Full URI hosts and bounded NS transport — 2026-11-30
+
+The authenticated URI producer now emits schema3 host metadata alongside the
+existing trimmed-domain view. Each hostname is bound to its registrable domain;
+literal IP links have no domain and are never treated as sender identities or DBL
+inputs. Paths/query strings are excluded. Host discovery has its own complete/
+reason fields and20-host limit. Schema1/2 remain readable. Validators reject
+foreign host/domain pairings, duplicate/unordered hosts, raw URLs, scoped IPv6 and
+claims of complete host discovery after parser/delegation failure.
+
+The native report marker and8192-byte bridge bound are unchanged. Producer output
+stays within8000 bytes: oversized meta evidence becomes an explicit fixed failure,
+then host/domain discovery can be reduced only with incomplete coverage. Domain
+coverage can remain complete when the separate host view was truncated. This
+makes later full-host/domain and URI-IP policy possible without exporting URLs.
+It does not yet change root DBL subject selection or enable legacy URI-IP policy.
+
+The existing fixed-system resolver now supports typed NS as well as A queries
+with the same deadlines, server limits, record/compression bounds and shared
+UDP/TCP query budget. NS answers must belong to the exact question/CNAME chain;
+authority referrals and glue are not accepted as answered queries. Contradictory
+NXDOMAIN/positive records, wrong question types/owners, cycles and malformed NS
+RDATA fail visibly. The implementation follows
+[RFC1035](https://www.rfc-editor.org/rfc/rfc1035.html#section-3.3.11).
+A bounded MessageResolver cache can reuse exact A/NS answers and failures within
+one message, never globally. Cache hits do not consume another packet/budget.
+This component is tested but is not yet inserted into the mail broker: frozen
+URI policy and explicit cached-result provenance are still required.
+
+Final guarded subset:399 tests, zero skips. Real loopback NS tests cover typing,
+CNAME/multiple names, malformed replies, UDP-to-TCP fallback, resolver progression,
+shared budget and per-message reuse without cross-message state. Actual isolated
+SpamAssassin MIME/report controls retain four full hosts including a literal IP,
+while preserving two trimmed domains.21 subdomains of one domain produce20 hosts
+with incomplete host coverage and complete domain coverage. A payload of20 maximum-
+length hostnames is reduced to18 hosts within the transport bound, explicitly
+incomplete, while retaining20 complete trimmed domains. Native and owned parsers
+agree on schema3 and the checked producer starts no DNS while reporting.
+
+Frozen URI source/rule plans, full-host DBL semantics, URI-IP resolution/scoring,
+meta/broker/runtime binding and the legacy migration gate remain unfinished.
+Public transitions, health, lifecycle/default/recovery wiring and full installed
+acceptance also remain required. No shared service/configuration, package, real
+message, provider credential/public query or live operation occurred. Goal active.

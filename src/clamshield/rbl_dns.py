@@ -1,4 +1,4 @@
-"""Bounded DNS A lookups through the server resolver, without query-name logging.
+"""Bounded DNS A/NS lookups through the server resolver, without query-name logging.
 
 No dependency on a public DNS service, shell expansion, NSS search domains or
 unbounded getaddrinfo threads. Positive answers require the exact query and a
@@ -25,6 +25,7 @@ class Answer:
     addresses: tuple = ()
     ttl: int | None = None
     reason: str | None = None
+    names: tuple = ()
 
 
 def _resolver_owner(source,info):
@@ -85,24 +86,25 @@ def name_at(packet, offset):
     return '.'.join(labels), end if end is not None else offset
 
 
-def question(name, identifier):
-    if not isinstance(name, str) or len(name) > 253:
+def question(name, identifier, kind=1):
+    if not isinstance(name, str) or len(name) > 253 or type(kind) is not int or kind not in (1,2):
         raise DnsError('invalid-query')
     parts = name.rstrip('.').lower().split('.')
     if any(not p or len(p) > 63 or any(c not in 'abcdefghijklmnopqrstuvwxyz0123456789-_' for c in p) for p in parts):
         raise DnsError('invalid-query')
     wire = b''.join(bytes([len(p)]) + p.encode('ascii') for p in parts) + b'\0'
-    return struct.pack('!HHHHHH', identifier, 0x0100, 1, 0, 0, 0) + wire + struct.pack('!HH', 1, 1)
+    return struct.pack('!HHHHHH', identifier, 0x0100, 1, 0, 0, 0) + wire + struct.pack('!HH', kind, 1)
 
 
-def parse(packet, name, identifier):
+def parse(packet, name, identifier, query_kind=1):
+    if type(query_kind) is not int or query_kind not in (1,2):raise DnsError('invalid-query')
     if not 12 <= len(packet) <= 65535:
         raise DnsError('invalid-reply')
     received, flags, qd, an, ns, ar = struct.unpack('!HHHHHH', packet[:12])
     if received != identifier or flags & 0xF800 != 0x8000 or qd != 1 or an + ns + ar > 128:
         raise DnsError('invalid-reply')
     asked, at = name_at(packet, 12)
-    if asked != name.rstrip('.').lower() or at + 4 > len(packet) or packet[at:at + 4] != b'\0\1\0\1':
+    if asked != name.rstrip('.').lower() or at + 4 > len(packet) or packet[at:at + 4] != struct.pack('!HH',query_kind,1):
         raise DnsError('invalid-reply')
     at += 4
     if flags & 0x0200:
@@ -112,6 +114,7 @@ def parse(packet, name, identifier):
         return Answer('failed', reason={1: 'formerr', 2: 'servfail', 4: 'notimp', 5: 'refused'}.get(code, 'dns-error'))
     aliases = {}
     records = []
+    positive_answer=False
     for index in range(an + ns + ar):
         owner, at = name_at(packet, at)
         if at + 10 > len(packet):
@@ -122,10 +125,15 @@ def parse(packet, name, identifier):
         if end > len(packet):
             raise DnsError('invalid-reply')
         if index < an and category == 1:
-            if kind == 1:
+            if kind in (1,2):positive_answer=True
+            if kind == 1 and query_kind==1:
                 if size != 4:
                     raise DnsError('invalid-reply')
                 records.append((owner, str(ipaddress.IPv4Address(packet[at:end])), ttl))
+            elif kind==2 and query_kind==2:
+                target,consumed=name_at(packet,at)
+                if consumed!=end or not target:raise DnsError('invalid-reply')
+                records.append((owner,target,ttl))
             elif kind == 5:
                 target, consumed = name_at(packet, at)
                 if consumed != end or owner in aliases and aliases[owner] != (target, ttl):
@@ -147,13 +155,13 @@ def parse(packet, name, identifier):
     if records and (len(answers) != len(records) or any(owner in aliases for owner, _, _ in records)):
         raise DnsError('invalid-reply')
     if code == 3:
-        if records:
+        if positive_answer:
             raise DnsError('invalid-reply')
         return Answer('not-listed')
     if not answers:
         return Answer('failed', reason='no-data')
-    return Answer('answered', tuple(sorted({address for address, _ in answers})),
-                  min(ttl_values + [ttl for _, ttl in answers]))
+    values=tuple(sorted({address for address,_ in answers}));ttl=min(ttl_values+[ttl for _,ttl in answers])
+    return Answer('answered',values if query_kind==1 else (),ttl,names=values if query_kind==2 else ())
 
 
 def _left(deadline):
@@ -219,13 +227,19 @@ class Resolver:
             raise DnsError('resolver-unavailable') from None
 
     def lookup(self, name, *, deadline):
+        return self._lookup(name,deadline=deadline,kind=1)
+
+    def lookup_ns(self,name,*,deadline):
+        return self._lookup(name,deadline=deadline,kind=2)
+
+    def _lookup(self,name,*,deadline,kind):
         failure = Answer('failed', reason='resolver-unavailable')
         for address, port, family in self.servers:
             if self.queries >= self.maximum_queries:
                 return Answer('failed', reason='query-budget')
             identifier = secrets.randbelow(65536)
             try:
-                payload = question(name, identifier)
+                payload = question(name, identifier,kind)
                 limit = min(deadline, time.monotonic() + self.timeout)
                 self.queries += 1
                 with socket.socket(family, socket.SOCK_DGRAM) as stream:
@@ -235,7 +249,7 @@ class Resolver:
                         raise DnsError('dns-unavailable')
                     self.sent_queries += 1
                     packet = stream.recv(65536)
-                result = parse(packet, name, identifier)
+                result = parse(packet, name, identifier,kind)
                 if result.state == 'truncated':
                     if self.queries >= self.maximum_queries:
                         return Answer('failed', reason='query-budget')
@@ -246,7 +260,7 @@ class Resolver:
                         stream.sendall(struct.pack('!H', len(payload)) + payload)
                         self.sent_queries += 1
                         size = struct.unpack('!H', _read_exact(stream, 2, limit))[0]
-                        result = parse(_read_exact(stream, size, limit), name, identifier)
+                        result = parse(_read_exact(stream, size, limit), name, identifier,kind)
                     if result.state == 'truncated':
                         raise DnsError('invalid-reply')
                 if result.state in ('answered', 'not-listed'):
@@ -261,3 +275,29 @@ class Resolver:
             if time.monotonic() >= deadline:
                 return Answer('failed', reason='deadline')
         return failure
+
+
+class MessageResolver:
+    """One message only: reuse exact A/NS answers, including operational failure.
+
+    Do not instantiate globally. Independent checks still run; a repeated lookup
+    of the same subject/type does not send a second packet or consume its budget.
+    Query names may contain keys and stay in this bounded private memory cache.
+    """
+    def __init__(self,resolver):self._resolver=resolver;self._answers={}
+
+    @property
+    def sent_queries(self):return self._resolver.sent_queries
+
+    def lookup(self,name,*,deadline):return self._lookup(name,1,deadline)
+
+    def lookup_ns(self,name,*,deadline):return self._lookup(name,2,deadline)
+
+    def _lookup(self,name,kind,deadline):
+        if not isinstance(name,str):return Answer('failed',reason='invalid-query')
+        key=(name.lower().rstrip('.'),kind)
+        if key not in self._answers:
+            if len(self._answers)>=128:return Answer('failed',reason='query-budget')
+            lookup=self._resolver.lookup if kind==1 else self._resolver.lookup_ns
+            self._answers[key]=lookup(name,deadline=deadline)
+        return self._answers[key]
