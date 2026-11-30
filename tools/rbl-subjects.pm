@@ -42,6 +42,25 @@ sub new {
     }},
     {setting=>'clamshield_rbl_meta_input', is_priv=>1, code=>sub {return register_name($_[0],$_[1],$_[2],128);}},
     {setting=>'clamshield_rbl_meta_rule', is_priv=>1, code=>sub {return register_name($_[0],$_[1],$_[2],64);}},
+    {setting=>'clamshield_rbl_restriction_digest', is_priv=>1, code=>sub {
+      my ($conf,$key,$value)=@_;
+      return $Mail::SpamAssassin::Conf::INVALID_VALUE unless $value =~ /\A[a-f0-9]{64}\z/;
+      my $values=$conf->{$key} //= {};
+      return $Mail::SpamAssassin::Conf::INVALID_VALUE if keys(%$values)>=2048 && !$values->{$value};
+      $values->{$value}=1;
+      # Apply at this exact config position. A later administrator allow
+      # remains visible and invalidates delegation, as with a plain deny.
+      my $blocked=$conf->{dns_query_blocked} // {};
+      my $zones=$conf->{clamshield_rbl_managed_zones} // {};
+      for my $zone (keys %$blocked) {
+        next unless sha256_hex(lc($zone)) eq $value;
+        for my $base (keys %$zones) {
+          next unless lc($zone) eq $base || lc($zone) =~ /\.\Q$base\E\z/;
+          $blocked->{$zone}=1;last;
+        }
+      }
+      return;
+    }},
   ]);
   return $self;
 }

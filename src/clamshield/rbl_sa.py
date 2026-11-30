@@ -4,6 +4,7 @@ These directives are a transition component, not an activation command. The
 transition must inventory the effective configuration, bind its revision and
 verify both native and owned daemons. Existing source settings remain intact.
 """
+import hashlib
 import re
 from pathlib import PurePosixPath
 
@@ -48,7 +49,12 @@ def render(restrictions, *, revision=None, plugin=None, replay=None):
     """
     current = checked(restrictions)
     zones = set(ZONES) | {zone for zone in current if _inside(zone)}
-    text = MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(zones))
+    # The native daemon reads site configuration as nobody during preload.
+    # Bind private more-specific labels by digest; never copy legacy DNS keys
+    # into the readable integration file. The plugin applies only these exact
+    # managed restrictions to the already parsed in-memory configuration.
+    bound=revision is not None or plugin is not None or replay is not None
+    text = MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(ZONES if bound else zones))
     if revision is None and plugin is None and replay is None:
         return text
     if (not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision) or
@@ -60,6 +66,8 @@ def render(restrictions, *, revision=None, plugin=None, replay=None):
     return (text + 'loadplugin ClamShield::RblSubjects ' + plugin + '\n'
             'clamshield_rbl_revision ' + revision + '\n' +
             ''.join('clamshield_rbl_managed_zone ' + zone + '\n' for zone in ZONES) +
+            ''.join('clamshield_rbl_restriction_digest '+hashlib.sha256(zone.encode('ascii')).hexdigest()+'\n'
+                    for zone in sorted(zones-set(ZONES)))+
             metadata+
             'report CLAMSHIELD-RBL/1 _CLAMSHIELDRBLSUBJECTS_\n' +
             'header CLAMSHIELD_RBL_READY_' + revision[:16] + " eval:check_clamshield_rbl('" + revision + "')\n" +

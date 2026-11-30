@@ -159,7 +159,7 @@ class RblTransition:
                 os.fchown(fd,0,group);os.fchmod(fd,permissions)
                 if path==self.config:
                     from .rbl_file_access import allow_reader
-                    allow_reader(fd,pwd.getpwnam('debian-spamd').pw_uid)
+                    allow_reader(fd,pwd.getpwnam('debian-spamd').pw_uid,preload_uid=pwd.getpwnam('nobody').pw_uid)
                 with os.fdopen(fd,'wb',closefd=False) as stream:stream.write(data);stream.flush();os.fsync(fd)
                 identity=self.snapshot(temporary)
                 value['pending']=dict(target=str(path),operation='write',temporary=temporary.name,identity=identity,

@@ -1034,9 +1034,12 @@ database files; it does not need to download those databases again just to
 change the catalog format. The older immutable format remains readable during
 that handoff. Catalog disk bytes are separate from native ClamAV resident RAM.
 
-The owned RBL config remains root-owned with mode 0640. A named read ACL lets
-the native SpamAssassin scan user read it even when spamd changes UID without
-adopting that user's primary group. It grants no write permission or service
-group membership, and keeps legacy keyed DNS restrictions from becoming
-world-readable. The filesystem must support Linux POSIX access ACLs; failure
-stops the explicit transition for review rather than relaxing permissions.
+The owned RBL config remains root-owned with mode 0640. Named read ACLs permit
+the native SpamAssassin preload identity (nobody) and scan identity to read it,
+without write permission, world-readability or service/group changes. Private
+more-specific DNS restrictions are represented by hashes rather than copied
+keys. The plugin applies each exact managed restriction to the parsed config at
+that position; a later allow still invalidates delegation. Unrelated restrictions
+are preserved. Provider credentials remain in root-private settings. The
+filesystem must support Linux POSIX access ACLs; failure stops the explicit
+transition for review rather than relaxing permissions.
