@@ -37,7 +37,7 @@ class RblControls:
         self.authorize(context);draft=self.store.read()
         with self.store.locked() as directory:applied=self.runtime._read(directory)
         result=dict(draft=draft,catalog=[row|dict(control_source=controls(row['id'])[2]) for row in catalog()],
-            runtime=self.runtime.status(),applied_policy=deepcopy(applied['record']['policy']) if applied and applied['state']=='active' else None,
+            runtime=self.runtime.status(),applied_policy=deepcopy(applied['record']['policy']) if applied and applied['state'] in ('active','review') else None,
             access=self.access.status(draft['revision'] if draft else None),legacy=self.legacy(),
             transition=self.transition_status(context),activation_available=True,
             activation_note='Prepare a review of the saved draft, then apply it explicitly. Saving or preparing does not change running mail settings.')
@@ -156,6 +156,7 @@ class RblControls:
                 value.get('reviewer')!=self.reviewer(context)):return None
         draft=self.store.read();plan=value['plan'];token=value.get('token')
         if not draft or draft['revision']!=plan['revision']:return None
+        if token is None:return None
         if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{32}',token):raise Conflict('Invalid RBL review token')
         replay=replays(plan.get('replay'));uri=uri_plans(plan.get('uri'))
         if replay is None or uri is None:raise Conflict('Prepare a current RBL review before applying')

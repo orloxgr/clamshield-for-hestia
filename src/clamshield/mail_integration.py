@@ -775,21 +775,25 @@ class MailIntegration:
                 raise Conflict('Foreign runtime hook configuration retained')
             HOOK_INCLUDE.unlink();sync_directory(HOOK_RUNTIME)
         from . import native_acl_runtime
-        native_acl_runtime.clear_policy()
+        from .rbl_startup import RblStartup
         try:
-            result=self.guard(check_configuration=False,startup=True)
-            if not result.get('guarded') or result.get('disabling') or result.get('recovering'):
-                return {'hook_enabled':False,'native_fallback':True}
-            # A rollback can restore the preceding owned optional-hook layout.
-            # It has no selector and must not depend on a newer derived config.
-            previous=(not DEFAULT.exists() and not DEFAULT.is_symlink() and MACRO.read_text()==PREVIOUS_MACRO_TEXT and
-                      not state(self.settings).get('acl_default_sha256'))
-            policy=None if previous else native_acl_runtime.prepare()
-            # The hook file also records readiness for the native antivirus gate.
-            write(HOOK_INCLUDE,'local_scan_path = '+str(LIBRARY)+'\n',0o644)
-            return {'hook_enabled':True,'native_fallback':False,'native_acl':policy}
+            with RblStartup(self.settings).guarded() as rbl:
+                clear=rbl.clear if rbl is not None else native_acl_runtime.clear_policy
+                try:
+                    if rbl is None:clear()
+                    result=self.guard(check_configuration=False,startup=True)
+                    if not result.get('guarded') or result.get('disabling') or result.get('recovering'):
+                        clear();return {'hook_enabled':False,'native_fallback':True}
+                    # Preserve the frozen applied recipe, never a newer draft.
+                    previous=(not DEFAULT.exists() and not DEFAULT.is_symlink() and MACRO.read_text()==PREVIOUS_MACRO_TEXT and
+                              not state(self.settings).get('acl_default_sha256'))
+                    if previous and rbl is not None:raise Conflict('Applied RBL setup requires the native selector')
+                    policy=None if previous else (native_acl_runtime.prepare(**rbl.options,publish=rbl.publish) if rbl is not None else native_acl_runtime.prepare())
+                    write(HOOK_INCLUDE,'local_scan_path = '+str(LIBRARY)+'\n',0o644)
+                    return {'hook_enabled':True,'native_fallback':False,'native_acl':policy,**(rbl.result() if rbl is not None else {})}
+                except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):
+                    clear();raise
         except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):
-            native_acl_runtime.clear_policy()
             return {'hook_enabled':False,'native_fallback':True,'error':'Hook compatibility check failed; native mail retained'}
 
     def status(self):

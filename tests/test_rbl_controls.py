@@ -34,6 +34,13 @@ class ControlTests(unittest.TestCase):
         self.assertTrue(status['activation_available']);self.assertEqual(11,len(status['catalog']))
         self.assertIsNone(RblSettings(self.settings).read())
 
+    def test_unverified_applied_selection_is_retained_and_not_reported_as_legacy(self):
+        saved=self.initialize();applied=dict(state='review',revision=saved['revision'],applied_at=1,record=dict(policy=policy('psbl')))
+        with patch('clamshield.rbl_controls.RblRuntime._read',return_value=applied), \
+                patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=None):status=self.request('rbl-status')
+        self.assertEqual('review',status['runtime']['state']);self.assertFalse(status['runtime']['verified'])
+        self.assertTrue(status['applied_policy']['lists']['psbl']['enabled'])
+
     def test_draft_creation_uses_installed_weights_and_never_enables_upgrade_defaults(self):
         inventory=dict(owned=dict(lists={'psbl':dict(category_scores={'spam':[0,3.123,0,3.123]})}))
         with patch('clamshield.rbl_controls.collect',return_value=inventory) as collect:
@@ -149,6 +156,11 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(saved['revision'],result['review']['revision']);self.assertFalse(result['pending'])
             self.assertNotIn('fixture-secret',json.dumps(result));self.assertNotIn('private-source-hash',json.dumps(result))
             self.ids['admin']='replacement'
+            self.assertIsNone(self.request('rbl-transition-status')['review'])
+
+    def test_consumed_or_regenerated_review_is_not_offered_for_apply(self):
+        value,_saved=self.review_fixture();value.pop('token')
+        with patch('clamshield.rbl_controls.RblTransition.read',return_value=value):
             self.assertIsNone(self.request('rbl-transition-status')['review'])
 
     def test_apply_requires_current_review_and_never_queues_forged_or_old_tokens(self):

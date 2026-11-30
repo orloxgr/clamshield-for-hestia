@@ -104,7 +104,7 @@
    paragraph(details,'False-positive risk: '+info.risk+'. '+info.risk_basis);
    paragraph(details,info.requirements);
    paragraph(details,'Access test scope: '+info.test_scope+'. A successful test is not a license or a guarantee for every later query.');
-   paragraph(details,'Applied: '+(state.applied_policy?((state.applied_policy.lists[info.id].enabled?'Enabled':'Disabled')+(state.runtime.verified?'':' · not currently verified')):'Legacy configuration — no new setup applied'));
+   paragraph(details,state.applied_policy?((state.runtime.verified?'Applied: ':'Last applied selection: ')+(state.applied_policy.lists[info.id].enabled?'Enabled':'Disabled')+(state.runtime.verified?'':' · awaiting runtime verification')):'Applied: Legacy configuration — no new setup applied');
    mailObservations(details,info.id);
    const group=draft.policy.order[info.group];
    if(group.length>1){const select=node('select',undefined,{className:'form-select'});select.dataset.priority=info.id;

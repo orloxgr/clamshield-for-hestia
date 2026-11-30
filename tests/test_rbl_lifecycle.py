@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 from copy import deepcopy
 import time
 import unittest
@@ -91,6 +91,37 @@ class RblDetachTests(unittest.TestCase):
             result=Installation(self.settings).detach_mail()
         self.assertFalse(result['enabled']);rbl.restore.assert_called_once()
         self.assertFalse(self.macro.exists());self.assertFalse(self.guard.exists());self.assertFalse(self.default.exists())
+
+    def test_native_startup_passes_the_applied_recipe_through_the_controlled_publisher(self):
+        self.controller.enable();runtime=self.settings.state/'native-runtime';runtime.mkdir()
+        rbl=Mock();rbl.options=dict(rbl_zones=['psbl.surriel.com'],rbl_revision='a'*64)
+        rbl.result.return_value=dict(rbl_revision='a'*64,rbl_verification_required=True)
+        with patch('clamshield.mail_integration.HOOK_RUNTIME',runtime), \
+                patch('clamshield.mail_integration.HOOK_INCLUDE',runtime/'hook.conf'), \
+                patch.object(self.controller,'guard',return_value={'guarded':True}) as guard, \
+                patch('clamshield.rbl_startup.RblStartup') as startup, \
+                patch('clamshield.native_acl_runtime.clear_policy') as clear, \
+                patch('clamshield.native_acl_runtime.prepare',return_value={'policy_sha256':'b'*64}) as prepare:
+            startup.return_value.guarded.return_value=nullcontext(rbl)
+            result=self.controller.startup()
+        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish);clear.assert_not_called();rbl.clear.assert_not_called()
+        guard.assert_called_once_with(check_configuration=False,startup=True)
+        self.assertTrue(result['hook_enabled']);self.assertTrue(result['rbl_verification_required'])
+        self.assertTrue((runtime/'hook.conf').exists())
+
+    def test_failed_native_startup_clears_via_rbl_ownership_without_generic_deletion(self):
+        self.controller.enable();runtime=self.settings.state/'native-runtime';runtime.mkdir();rbl=Mock();rbl.options={}
+        with patch('clamshield.mail_integration.HOOK_RUNTIME',runtime), \
+                patch('clamshield.mail_integration.HOOK_INCLUDE',runtime/'hook.conf'), \
+                patch.object(self.controller,'guard',return_value={'guarded':True}), \
+                patch('clamshield.rbl_startup.RblStartup') as startup, \
+                patch('clamshield.native_acl_runtime.clear_policy') as clear, \
+                patch('clamshield.native_acl_runtime.prepare',side_effect=EngineError('private failure')) as prepare:
+            startup.return_value.guarded.return_value=nullcontext(rbl)
+            result=self.controller.startup()
+        self.assertFalse(result['hook_enabled']);rbl.clear.assert_called_once();clear.assert_not_called()
+        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish)
+        self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private failure',str(result))
 
 
 if __name__=='__main__':unittest.main()

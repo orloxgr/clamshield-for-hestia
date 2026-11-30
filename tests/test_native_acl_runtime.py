@@ -16,6 +16,30 @@ ExecReload=/usr/sbin/update-exim4.conf $UPEX4OPTS ; \\
 
 
 class NativeAclRuntimeTests(unittest.TestCase):
+    def test_controlled_publisher_runs_only_after_validation_and_must_keep_exact_bytes(self):
+        from clamshield.atomic import write
+        from clamshield.mail_adapter import sha
+        import pwd
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);native=root/'native.conf';native.write_text('native source')
+            target=root/'policy.conf';target.write_text('previous policy');calls=[]
+            rendered=dict(content='validated policy',native_path=native,native_sha256=sha(native))
+            def validate(arguments,**kwargs):
+                self.assertEqual('previous policy',target.read_text());calls.append('validated')
+            def publish(content,permissions,group):
+                self.assertEqual(['validated'],calls);calls.append('published');write(target,content,permissions,group=group)
+            with patch('clamshield.native_acl_runtime.RUNTIME',root),patch('clamshield.native_acl_runtime.POLICY',target), \
+                    patch('clamshield.native_acl_runtime.candidate',return_value=rendered),patch('clamshield.native_acl_runtime.verify_selector'), \
+                    patch('clamshield.native_acl_runtime.bounded',side_effect=validate):
+                prepare(rbl_zones=['psbl.surriel.com'],rbl_revision='a'*64,publish=publish)
+            self.assertEqual(['validated','published'],calls);self.assertEqual('validated policy',target.read_text())
+            self.assertEqual(0o640,target.stat().st_mode&0o777);self.assertEqual(pwd.getpwnam('Debian-exim').pw_gid,target.stat().st_gid)
+            with patch('clamshield.native_acl_runtime.RUNTIME',root),patch('clamshield.native_acl_runtime.POLICY',target), \
+                    patch('clamshield.native_acl_runtime.candidate',return_value=rendered|dict(content='not published')), \
+                    patch('clamshield.native_acl_runtime.bounded'),patch('clamshield.native_acl_runtime.verify_selector'),self.assertRaises(EngineError):
+                prepare(rbl_revision='a'*64,publish=lambda *_:None)
+            self.assertEqual('validated policy',target.read_text())
+
     def test_preparation_publishes_only_after_candidate_validation(self):
         from clamshield.mail_adapter import sha
         with tempfile.TemporaryDirectory() as folder:

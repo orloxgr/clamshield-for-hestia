@@ -1092,3 +1092,45 @@ remaining issue must not be confused with that reviewed Apply/Restore step.
 Fresh defaults, URI-dependent metas and full installed lifecycle/native UI/SMTP
 acceptance also remain required. No shared configuration/service/package or live
 operation occurred. Goal remains active.
+
+## Native regeneration preserves the applied recipe — 2026-11-30
+
+The owned mail-startup path now obtains RBL arguments from the frozen applied
+receipt, never from a newer saved draft or prepared review. A controlled publisher
+validates the generated Exim candidate first, then uses the existing RBL ownership
+transaction to publish policy and record its new inode. A cleared RuntimeDirectory
+policy can be recreated while unchanged owned scanner files/private receipts still
+bind the intent. Foreign policy/scanner changes, busy or interrupted transitions
+are refused. A compatibility failure clears only policy under known RBL ownership.
+Prepared review tokens are invalidated during regeneration and are no longer
+presented as usable Apply tokens. Default startup without RBL retains its ordinary
+publication path. Final bytes, permissions and group must match the validated
+candidate even when an internal controlled publisher is used.
+
+Regeneration suspends the old runtime proof rather than treating a recreated file
+as fresh service attestation. The old policy and keys remain frozen; a newer draft
+is untouched. Ownership remains consistent so explicit Restore can still work.
+Status retains the last applied selection while runtime is review, and labels it
+awaiting verification instead of incorrectly claiming legacy handling or active
+verified coverage. This is an intermediate lifecycle step: automatic one-shot
+re-attestation of that same frozen selection is not wired yet. Until that required
+step is implemented, regenerated runtime remains review/incomplete. This milestone
+does not establish final ordinary-update/reload support.
+
+514 guarded tests passed, zero skips. Twelve additional tests cover frozen versus
+pending draft/review, consumed tokens/status, real private ownership regeneration
+and Restore after missing policy, refusal of foreign/busy/interrupted state,
+unapplied setup remaining inactive, owned failure cleanup, validated publication
+order/bytes/group and actual startup call routing. Runtime/service observations
+remain injected in controller tests; private files/receipts are real. Existing
+actual private Exim ABI/SMTP, real isolated SA/DNS/parser and read-only installed
+query proofs remain green. JavaScript syntax checked; a localhost source fixture
+verified review state and opposite requested/last-applied choices without activating
+the pending draft. It has no Hestia stylesheet and is not installed native-theme
+or service-restart proof. No shared configuration/service/package/live operation.
+
+Next required lifecycle work is durable one-shot re-attestation from the existing
+applied record, keeping a newer draft independent and stopping on uncertain failure;
+then controlled producer/code handover and fresh initialization. URI-dependent meta
+reconciliation and full installed Apply/Restore/SMTP/native UI/install/update/
+uninstall acceptance also remain in scope. Goal active.

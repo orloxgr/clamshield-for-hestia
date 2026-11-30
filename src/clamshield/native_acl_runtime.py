@@ -1,5 +1,6 @@
 """Owned default selector and derived ACL copy; native sources remain untouched."""
 from pathlib import Path
+import hashlib
 import pwd
 import re
 import tempfile
@@ -90,7 +91,8 @@ def candidate(*,rbl_zones=(),rbl_revision=None):
     return dict(content=content,native_path=native,native_sha256=before)
 
 
-def prepare(*,rbl_zones=(),rbl_revision=None):
+def prepare(*,rbl_zones=(),rbl_revision=None,publish=None):
+    if publish is not None and not callable(publish):raise EngineError('Invalid native ACL publisher')
     rendered=candidate(rbl_zones=rbl_zones,rbl_revision=rbl_revision)
     content,native,before=rendered['content'],rendered['native_path'],rendered['native_sha256']
     # Never expose an unparsed candidate to ordinary Exim processes.
@@ -99,6 +101,12 @@ def prepare(*,rbl_zones=(),rbl_revision=None):
         bounded(['/usr/sbin/exim4','-C',str(candidate_path),'-bV'],timeout=5)
         if sha(native)!=before:raise Conflict('Native configuration changed during ACL preparation')
         verify_selector()
-        if rbl_revision is None:write(POLICY,content,0o644)
-        else:write(POLICY,content,0o640,group=pwd.getpwnam('Debian-exim').pw_gid)
+        permissions=0o644 if rbl_revision is None else 0o640
+        group=0 if rbl_revision is None else pwd.getpwnam('Debian-exim').pw_gid
+        if publish is not None:publish(content,permissions,group)
+        else:write(POLICY,content,permissions,group=group)
+        published=trusted(POLICY)
+        if (sha(POLICY)!=hashlib.sha256(content.encode()).hexdigest() or
+                published.st_mode&0o777!=permissions or published.st_gid!=group):
+            raise EngineError('Native ACL publisher did not retain the validated policy and permissions')
     return {'native_sha256':before,'policy_sha256':sha(POLICY)}
