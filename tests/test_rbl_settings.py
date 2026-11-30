@@ -107,6 +107,16 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(Conflict):
             self.save(revision=self.original['revision'])
 
+    def test_frozen_private_snapshot_keeps_its_revision_and_key_without_activating(self):
+        saved = self.save(credentials={'spamrats': 'fixture-key'})
+        snapshot = self.store.snapshot(expected_revision=saved['revision'])
+        changed = self.save(credentials={'spamrats': 'replacement-key'})
+        self.assertEqual(snapshot.revision, saved['revision'])
+        self.assertNotEqual(snapshot.revision, changed['revision'])
+        self.assertEqual(changed['activation'], 'draft')
+        self.assertNotIn('fixture-key', repr(snapshot))
+        with self.assertRaises(Conflict): self.store.snapshot(expected_revision=saved['revision'])
+
     def test_shared_key_required_and_cannot_remove_while_enabled(self):
         value = deepcopy(self.policy)
         value['lists']['spamrats-spam']['enabled'] = True

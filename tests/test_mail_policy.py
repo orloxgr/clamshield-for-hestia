@@ -20,6 +20,23 @@ def scan(category=None, score=0):
 
 
 class MailPolicyTests(unittest.TestCase):
+    def test_rbl_decision_snapshot_survives_later_server_settings_and_policy_changes(self):
+        from test_rbl_decision import Snapshot, policy as rbl_policy, request as rbl_request, REVISION
+        from test_rbl import DnsFixture, reply
+        import time
+        with DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns:
+            frozen=Snapshot(rbl_policy('psbl'),{},REVISION)
+            evidence=frozen.check(rbl_request(),domains=[],domains_complete=True,resolver=dns.resolver(),deadline=time.monotonic()+2)
+        decision=evaluate(self.policy(),scan(score=2.5)|{'rbl_report':evidence},sender='',sha256='a'*64)
+        event=self.record_detail_fixture(decision)
+        evidence['weights']['psbl']['spam']=99
+        self.mail.save(self.native.authorize('admin','alice'),'alice.test','',{'enabled':True,'spam_threshold':9})
+        detail=self.mail.decision(self.context,event)['detail']
+        self.assertEqual(detail['rbl']['revision'],REVISION)
+        self.assertEqual(detail['rbl']['weights']['psbl']['spam'],2.7)
+        self.assertEqual(detail['rbl']['score'],2.7)
+        self.assertEqual(detail['spam_score'],5.2)
+
     def record_detail_fixture(self,decision=None):
         target=mail_inventory.resolve(self.mail.targets(self.context),'first@alice.test')
         request=SimpleNamespace(message_id='native-detail-id',sender='sender@remote.test',recipients=('first@alice.test',))

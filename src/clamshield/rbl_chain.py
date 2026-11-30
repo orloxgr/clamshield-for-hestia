@@ -53,8 +53,9 @@ def evaluate(subject, identifiers, scores, resolver, *, keys=None, deadline):
             observation.update(state='unavailable', reason='unsupported-ip-family')
             complete = False
             continue
+        before = resolver.sent_queries
         answer = resolver.lookup(query, deadline=deadline)
-        observation['queried'] = True
+        observation['queried'] = resolver.sent_queries > before
         if answer.state == 'not-listed':
             observation['state'] = 'not-listed'
             continue

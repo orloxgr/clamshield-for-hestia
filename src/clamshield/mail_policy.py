@@ -171,6 +171,21 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
                 base['spamassassin']['dns_observations']=detail.get('dns_observations',[])
     except ClamShieldError:
         return incomplete()
+    if 'rbl_report' in scan:
+        from .rbl_decision import validate_report as validate_rbl
+        try:
+            report=validate_rbl(scan['rbl_report'])
+        except ClamShieldError:
+            # Bad/missing RBL evidence must not erase independent confirmed
+            # malware findings or silently turn an incomplete check clean.
+            complete=False
+            base.setdefault('scan_errors',[]).append('InvalidRblSnapshot')
+        else:
+            base['rbl']=report
+            spam_score+=report['score']
+            if not report['complete']:
+                complete=False
+                base.setdefault('scan_errors',[]).append('RblUnavailable')
     hits, suppressed, detail_bytes = [], [], 0
     for hit in scan['detections']:
         if (not isinstance(hit, dict) or hit.get('category') not in ('malware', 'phishing', 'spam') or

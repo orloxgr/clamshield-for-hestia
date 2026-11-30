@@ -170,6 +170,7 @@ class Resolver:
             checked.append((str(ip), port, socket.AF_INET if ip.version == 4 else socket.AF_INET6))
         self.servers, self.timeout = tuple(checked), timeout
         self.maximum_queries, self.queries = maximum_queries, 0
+        self.sent_queries = 0
 
     @classmethod
     def system(cls, **kwargs):
@@ -205,7 +206,9 @@ class Resolver:
                 with socket.socket(family, socket.SOCK_DGRAM) as stream:
                     stream.settimeout(_left(limit))
                     stream.connect((address, port))
-                    stream.send(payload)
+                    if stream.send(payload) != len(payload):
+                        raise DnsError('dns-unavailable')
+                    self.sent_queries += 1
                     packet = stream.recv(65536)
                 result = parse(packet, name, identifier)
                 if result.state == 'truncated':
@@ -216,6 +219,7 @@ class Resolver:
                         stream.settimeout(_left(limit))
                         stream.connect((address, port))
                         stream.sendall(struct.pack('!H', len(payload)) + payload)
+                        self.sent_queries += 1
                         size = struct.unpack('!H', _read_exact(stream, 2, limit))[0]
                         result = parse(_read_exact(stream, size, limit), name, identifier)
                     if result.state == 'truncated':

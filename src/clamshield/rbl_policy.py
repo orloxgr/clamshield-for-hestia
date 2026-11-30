@@ -3,7 +3,7 @@ from copy import deepcopy
 import math
 
 from .errors import ClamShieldError
-from .rbl_catalog import CATALOG, DBL, IADB, RATS, ZEN
+from .rbl_catalog import CATALOG, DBL, IADB, RATS, ZEN, query_name
 
 
 CATEGORIES = {
@@ -20,6 +20,19 @@ GROUPS = {group: [row.id for row in CATALOG.values() if row.group == group]
 GROUPS['ip-blocklist'] = ['psbl', 'spamrats-spam', 'spamhaus-zen', 'mailspike-bl',
                           'spamcop', 'spamrats-dyna', 'spamrats-noptr']
 KEY_PROVIDERS = frozenset(row.provider for row in CATALOG.values() if row.keyed)
+
+
+def validate_keys(keys, policy):
+    if not isinstance(keys, dict) or set(keys) - KEY_PROVIDERS:
+        raise ClamShieldError('Invalid RBL credentials')
+    for provider, key in keys.items():
+        query_name('spamrats-spam' if provider == 'spamrats' else 'spamhaus-zen',
+                   '192.0.2.1', key)
+    for identifier, item in policy['lists'].items():
+        row = CATALOG[identifier]
+        if item['enabled'] and row.keyed and row.provider not in keys:
+            raise ClamShieldError('Enabled RBL list requires its provider key')
+    return dict(keys)
 
 
 def validate(value):

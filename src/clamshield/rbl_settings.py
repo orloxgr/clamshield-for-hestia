@@ -13,27 +13,10 @@ import secrets
 import stat
 
 from .errors import AccessDenied, ClamShieldError, Conflict
-from .rbl_catalog import query_name
-from .rbl_policy import KEY_PROVIDERS, validate
+from .rbl_policy import KEY_PROVIDERS, validate, validate_keys
 
 
 LIMIT = 65536
-
-
-def validate_keys(keys, policy):
-    if not isinstance(keys, dict) or set(keys) - KEY_PROVIDERS:
-        raise ClamShieldError('Invalid RBL credentials')
-    for provider, key in keys.items():
-        # Use the exact catalog query validator, with an inert example subject.
-        query_name('spamrats-spam' if provider == 'spamrats' else 'spamhaus-zen',
-                   '192.0.2.1', key)
-    for identifier, item in policy['lists'].items():
-        if not item['enabled']:
-            continue
-        from .rbl_catalog import spec
-        row = spec(identifier)
-        if row.keyed and row.provider not in keys:
-            raise ClamShieldError('Enabled RBL list requires its provider key')
 
 
 def validate_record(record):
@@ -153,6 +136,19 @@ class RblSettings:
         with self.locked() as directory:
             record = self._read(directory)
             return public(record) if record is not None else None
+
+    def snapshot(self, *, expected_revision):
+        """Freeze a root-private draft for tests/transition preparation, not Apply.
+
+        The activation controller must separately prove daemon/ACL delegation.
+        This method never marks the returned draft snapshot as applied.
+        """
+        from .rbl_decision import Snapshot
+        with self.locked() as directory:
+            record = self._read(directory)
+            if record is None or expected_revision != public(record)['revision']:
+                raise Conflict('RBL settings changed. Reload before preparing the transition.')
+            return Snapshot(record['policy'], record['keys'], expected_revision)
 
     def save(self, policy, *, expected_revision, credentials=None):
         """Blank key keeps, null clears, a replacement validates; no key is echoed."""

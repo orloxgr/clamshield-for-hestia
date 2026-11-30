@@ -142,6 +142,10 @@ when the user says that the conversation is discussion only.
 - New installations start with PSBL alone. Other lists start disabled; keyed lists
   require a configured authorized key and access validation. Updates preserve the
   legacy path until explicit Apply new RBL setup; never reset saved choices.
+- For DBL URI/domain checks, inspect each distinct eligible discovered domain,
+  but add only the greatest DBL category contribution once per message. Repeated
+  links, multiple domains and combined reply categories do not multiply DBL points.
+  Bounded or incomplete discovery/query coverage must remain visibly incomplete.
 - The approved initial IP-blocklist order is PSBL, SpamRATS Spam, Spamhaus ZEN,
   Mailspike BL, SpamCop, SpamRATS Dyna, SpamRATS NoPtr. Only enabled lists take
   part. Allow reordering within the group and show that later stronger matches

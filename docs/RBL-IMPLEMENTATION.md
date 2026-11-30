@@ -147,3 +147,52 @@ for some DNS consumers: [SpamAssassin configuration reference](https://svn.apach
 Activation must therefore retain effective configuration/process proofs and real
 installed packet acceptance, rather than assuming a nominal include controls every
 plugin. The remaining requirements above remain active.
+
+
+## Frozen message evidence and policy integration — 2026-11-30
+
+`rbl_decision.Snapshot` freezes validated policy and private shared keys in
+immutable encoded fields. Its repr and returned evidence never expose the keys.
+`RblSettings.snapshot()` is root-only revision-bound draft preparation, not an
+activation API or proof. Later Saves/key replacements cannot change a snapshot
+already held by a message. No new browser endpoint is introduced by this step.
+
+Evaluation requires the authenticated bridge's native revision/process metadata.
+IP groups use only the external connecting peer. Local/authenticated submissions
+and non-public peers do not query the inbound IP lists. IPv4-mapped peers normalize
+to their actual IPv4 address; unsupported IPv6 coverage remains incomplete while
+supported later providers can still contribute a confirmed finding. Independent
+reputation and URI/domain checks continue after an IP match, under the same bounded
+resolver/deadline. The resolver now distinguishes attempted queries from packets
+actually sent; an exhausted budget is not recorded as a sent or negative check.
+
+The user approved maximum DBL contribution once per message, while checking each
+distinct eligible domain. Repeated links/domains cannot multiply that score.
+Discovery is bounded at 20 unique subjects; missing/invalid/truncated subjects or
+query failures remain incomplete, not clean. The verified MIME/URI subject producer
+and its broker wiring remain outstanding; callers cannot substitute browser fields
+or arbitrary Received headers for authenticated inputs.
+
+Decision-time reports store actual selected order/category weights, peer scope,
+domain discovery completeness, all positive/negative/error/skipped observations,
+matched providers, one contribution per group and the frozen revision. Validation
+rejects contradictory scores, extra/secret fields, missing checks, mismatched
+subjects, access errors scored as hits and additional queries after a positive.
+It validates historical evidence without consulting today's settings.
+
+`mail_policy.evaluate()` accepts a trusted scanner's validated `rbl_report` and
+stores it separately from native SpamAssassin contributions. Its single RBL total
+is added once to the final score. Native rule scores/reports remain unchanged.
+Bad or incomplete RBL evidence contributes no error penalty, marks coverage
+incomplete, and does not erase independent confirmed malware or replace the
+selected handling. Good reputation cannot bypass malware policy.
+
+The guarded current-source native harness now passes 156 tests with no skips,
+including real loopback DNS for the combined decision, root-private frozen draft
+storage, actual mail-policy thresholds and a durable account-scoped decision
+round trip after later policy changes. Existing private-queue Exim/adapter and
+unprivileged SpamAssassin packet proofs also still pass. The new decision-only
+suite passes 14 portable checks on Windows and skips its three Linux mail-policy
+checks there; all 17 run in the guarded Linux subset. No shared service/config,
+real mailbox, public provider or live server was changed. This is still not
+installed SMTP/UI/lifecycle acceptance or an activated RBL setup.
