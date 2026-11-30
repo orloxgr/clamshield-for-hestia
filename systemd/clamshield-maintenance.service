@@ -19,5 +19,7 @@ ReadWritePaths=/var/lib/clamshield /var/lib/clamshield-signatures /var/lib/clams
 ReadWritePaths=/etc/systemd/system/clamshield-worker.service.d /etc/systemd/system/clamshield-clamd.service.d /etc/systemd/system/clamshield-mail.service.d /etc/systemd/system/clamshield-mail-clamd.service.d /etc/systemd/system/clamshield-mail-spamd.service.d /etc/systemd/system/clamshield-maintenance.service.d
 ReadWritePaths=-/run/clamshield-native -/run/clamshield-exim -/var/lib/clamav/clamshield-snapshots
 ReadWritePaths=-/etc/spamassassin
+# The supported Hestia DNSBL API creates/removes its custom configuration here.
+ReadWritePaths=/usr/local/hestia/conf
 PrivateTmp=true
 TimeoutStartSec=infinity

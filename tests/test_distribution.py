@@ -23,6 +23,13 @@ def load(name, file):
 
 
 class DistributionTests(unittest.TestCase):
+    def test_maintenance_allows_supported_dnsbl_api_custom_configuration_directory(self):
+        # Hestia's supported API must create and remove dnsbl.conf; binding an
+        # absent leaf read-write cannot grant the required parent operation.
+        unit=(ROOT/'systemd/clamshield-maintenance.service').read_text()
+        writable={path for line in unit.splitlines() if line.startswith('ReadWritePaths=') for path in line.partition('=')[2].split()}
+        self.assertIn('/usr/local/hestia/conf',writable)
+        self.assertIn('ProtectSystem=strict',unit)
     def test_plain_installer_automatically_shares_legacy_special_choices_under_update_gate(self):
         from clamshield.providers import Providers
         from clamshield.settings import Settings

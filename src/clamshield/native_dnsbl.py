@@ -273,6 +273,18 @@ class NativeDnsbl:
         with self.locked():
             value=self.ledger()
             if value is None or value['state']=='restored':return dict(restored_entries=0)
+            if (value['state']=='review' and value['before']==value['after'] and
+                    all(row['state'] in ('pending','adding') and 'previous_replacement' not in row for row in value['rows'])):
+                # An explicit disable/uninstall may retire a failed first API
+                # attempt only when its exact trusted files never changed.
+                # Do not repeat the API, relax a partial receipt, or overwrite
+                # later administrator changes. Keep the original receipt.
+                with self.parents() as check_parents:
+                    if self.files()==value['before']:
+                        check_parents()
+                        for row in value['rows']:row['state']='retired'
+                        value['state']='restored';write_json(self.path,value)
+                        return dict(restored_entries=0,unchanged=True,failed_attempt_retired=True)
             if value['state']!='active':raise Conflict('Native DNSBL operation is uncertain; review before restoration')
             with self.parents() as check_parents:
                 current=self.files();exact=current==value['after'];value['after']=current

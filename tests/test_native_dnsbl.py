@@ -168,12 +168,24 @@ class NativeDnsblTests(unittest.TestCase):
         self.manager.restore();self.assertIn(admin,entries(self.native.read_bytes()));self.assertNotIn('zen.spamhaus.org',entries(self.native.read_bytes()))
         self.assertEqual(3,len(self.operations))
 
-    def test_native_api_failure_never_retries_in_protect_or_restore(self):
+    def test_failed_first_api_is_not_retried_and_explicit_restore_retires_unchanged_files(self):
         self.manager.command.side_effect=EngineError('Native timeout')
+        before=self.manager.files()
         with self.assertRaises(EngineError):self.manager.protect()
         for _ in range(3):
             with self.assertRaises(Conflict):self.manager.protect()
-            with self.assertRaises(Conflict):self.manager.restore()
+        self.assertEqual(1,self.manager.command.call_count);self.assertEqual('review',self.manager.ledger()['state'])
+        self.assertEqual(dict(restored_entries=0,unchanged=True,failed_attempt_retired=True),self.manager.restore())
+        self.assertEqual(before,self.manager.files());self.assertEqual(1,self.manager.command.call_count)
+        self.assertEqual('restored',self.manager.ledger()['state']);self.assertEqual('retired',self.manager.ledger()['rows'][0]['state'])
+        self.assertEqual(dict(restored_entries=0),self.manager.restore())
+
+    def test_failed_first_api_with_later_admin_edit_or_replaced_leaf_stays_in_review(self):
+        self.manager.command.side_effect=EngineError('Native timeout')
+        with self.assertRaises(EngineError):self.manager.protect()
+        replacement_path=self.native.with_name('administrator-replacement')
+        replacement_path.write_bytes(self.native.read_bytes());replacement_path.chmod(0o644);os.replace(replacement_path,self.native)
+        with self.assertRaises(Conflict):self.manager.restore()
         self.assertEqual(1,self.manager.command.call_count);self.assertEqual('review',self.manager.ledger()['state'])
 
     def test_partial_native_removal_failure_is_durable_and_not_retried(self):
