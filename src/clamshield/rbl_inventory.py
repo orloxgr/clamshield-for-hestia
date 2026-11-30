@@ -135,6 +135,24 @@ def _denied(zone,restrictions):
     return bool(matches and max(matches)[1])
 
 
+def migration_kind(row,zone):
+    # Apache's standard SpamCop TXT rule identifies the provider's textual
+    # listing notice. The reviewed connector uses SpamCop's documented A
+    # classification instead. This is an explicit migration, not regex replay.
+    return 'spamcop-txt-to-a' if (identify(zone)=='spamcop' and row['rbl'] and
+        row['rbl'][0]=='check_rbl_txt' and len(row['rbl'][1])==3 and row['rbl'][1][2]=='(?i:spamcop)') else None
+
+
+def subject_kind(row,is_uri):
+    if is_uri:
+        if row['uri'].get('is_rhsbl')==1:return 'uri-domain'
+        if row['uri'].get('is_rhsbl')==0:
+            flags=set(row['flags'].split())
+            return 'uri-host-and-nameserver-ip' if {'a','ns'}<=flags else 'uri-host-ip' if 'a' in flags else 'uri-nameserver-ip'
+        return 'unsupported-uri'
+    return 'relay-ip' if row['rbl'] and row['rbl'][0] in ('check_rbl','check_rbl_sub','check_rbl_txt') else 'other-envelope'
+
+
 def origins(catalog):
     """Private parsed predicates; endpoint-bearing rows never leave root."""
     sets=defaultdict(set)
@@ -149,8 +167,9 @@ def origins(catalog):
             if function=='check_rbl_sub' and len(args)==2:
                 candidates=[(zone,args[1],False,len(sets[str(args[0])])==1) for zone in sets[str(args[0])]]
             elif len(args)>=2:
-                candidates=[(str(args[1]),args[2] if len(args)==3 else None,False,
-                             function=='check_rbl' and len(args) in (2,3))]
+                migrated=migration_kind(row,str(args[1])) is not None
+                candidates=[(str(args[1]),'127.0.0.2' if migrated else args[2] if len(args)==3 else None,False,
+                             migrated or function=='check_rbl' and len(args) in (2,3))]
         if row['uri']:
             uri=row['uri'];candidates.append((uri.get('zone'),uri.get('subtest'),True,
                 uri.get('type')=='A' and uri.get('is_rhsbl')==1 and 'domains_only' in row['flags'].split()))
@@ -209,7 +228,8 @@ def summarize(catalog):
         if predicate is not None:predicate=_scope(identifier,zone,predicate)
         enabled=not (catalog['skip_uribl_checks'] if is_uri else catalog['skip_rbl_checks']) and not _denied(zone,restrictions)
         entry=dict(name=row['name'],scores=list(row['scores']),dns_allowed=enabled,
-                   mapped=predicate is not None,reason=None if predicate else 'unsupported-condition')
+                   mapped=predicate is not None,reason=None if predicate else 'unsupported-condition',
+                   subject=subject_kind(row,is_uri),migration=migration_kind(row,zone))
         rows[identifier].append(entry)
         if predicate is None:continue
         for category,codes in CODES[identifier].items():

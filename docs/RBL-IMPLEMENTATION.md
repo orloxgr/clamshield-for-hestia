@@ -757,3 +757,32 @@ private Exim SMTP, packet suppression, MIME/DBL and native predicate proofs rema
 covered. The full goal remains active: URI-to-IP/TXT reconciliation, public reviewed
 Prepare/Apply/Restore, current per-list mail health, lifecycle/fresh defaults/recovery
 and installed Apply/Restore/SMTP/UI/install/update/uninstall acceptance are pending.
+
+
+## Standard SpamCop TXT migration and visible subject gaps — 2026-11-30
+
+The exact standard SpamAssassin check_rbl_txt predicate for SpamCop, with its
+(?i:spamcop) notice marker, now has an explicit migration to the reviewed SpamCop
+A classification (127.0.0.2). This does not implement arbitrary TXT/regex replay.
+[Apache's standard rule](https://raw.githubusercontent.com/apache/spamassassin/trunk/rules/20_dnsbl_tests.cf)
+and [SpamCop's operator lookup instructions](https://www.spamcop.net/fom-serve/cache/351.html)
+document the two paths. The proposed change uses the actual connecting sender IP
+in the shared chain and preserves all four installed score sets in the inventory.
+It is identified in migration review before any Apply; old native configuration
+is unchanged. Custom TXT expressions still require review.
+
+Safe inventory rows now distinguish relay, URL host-IP, URL nameserver-IP and
+URL-domain subjects. The UI lists active unmapped checks explicitly instead of
+showing only missing/ambiguous category totals. URI-to-IP predicates are not
+reinterpreted as sender-IP or DBL checks and still gate delegation. Apache's
+[URIDNSBL documentation](https://spamassassin.apache.org/full/4.0.x/doc/Mail_SpamAssassin_Plugin_URIDNSBL.html)
+explains these distinct lookups. No endpoint/key is added to the public inventory.
+
+The guarded subset now passes391 tests, zero skips. Actual installed native and
+owned parser results recognize the standard SpamCop migration, preserve scores
+[0,1.246,0,1.347], and map59 category weights. Custom/foreign TXT forms remain
+unsupported. URI host, nameserver and combined modes retain separate review gaps.
+Existing native SMTP, packet suppression, maximum DBL and key/privacy tests remain
+covered. No shared configuration/service, provider key/query or live server changed.
+Public Apply remains unavailable. Remaining URI reconciliation, public transitions,
+health, lifecycle/default/recovery wiring and installed acceptance remain required.

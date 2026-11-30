@@ -116,8 +116,17 @@
     paragraph(target,rule+': '+(entry.kind==='category-signal'?(rule.startsWith('__')?'Provider input; no separate score.':'Included once in its list category scores.'):entry.kind==='mixed'?'Content and list rule — requires verified inputs.':'Expression needs compatibility review.'));
     if(entry.expression)target.append(node('pre',entry.expression,{className:'cs-rbl-expression'}));
    }
-   for(const [id,entry] of Object.entries(item.lists))if(entry.review_required)paragraph(target,
-    (state.catalog.find(row=>row.id===id)?.label||id)+': missing '+entry.missing.join(', ')+'; ambiguous '+entry.ambiguous.join(', '));
+   for(const [id,entry] of Object.entries(item.lists)){
+    if(entry.review_required)paragraph(target,
+     (state.catalog.find(row=>row.id===id)?.label||id)+': missing '+entry.missing.join(', ')+'; ambiguous '+entry.ambiguous.join(', '));
+    for(const rule of entry.rules||[]){
+     if(rule.migration==='spamcop-txt-to-a')paragraph(target,rule.name+': proposed migration from the standard SpamCop TXT notice to the documented A listing reply for the connecting sender IP. Installed category scores are preserved.');
+     if(!rule.mapped&&rule.dns_allowed)paragraph(target,rule.name+': active '+({
+      'uri-host-ip':'URL host IP check','uri-nameserver-ip':'URL nameserver IP check',
+      'uri-host-and-nameserver-ip':'URL host and nameserver IP check','uri-domain':'URL domain check',
+      'relay-ip':'relay IP predicate','other-envelope':'envelope/header check'}[rule.subject]||'legacy predicate')+' — migration is required before activation. This check is not silently removed.');
+    }
+   }
   }
   paragraph(target,'Native SMTP rejection conditions apply only to recipients using native handling. Managed recipients follow their saved email policy and the shared RBL score.');
   for(const entry of inventory.exim?.entries||[])if(entry.id){

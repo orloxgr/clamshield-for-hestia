@@ -16,6 +16,25 @@ def catalog(*rules,**changes):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_standard_spamcop_txt_has_an_explicit_a_migration_with_all_installed_scores(self):
+        value=catalog(rule('SPAMCOP',[0,1.246,0,1.347],rbl=['check_rbl_txt',['spamcop','bl.spamcop.net.','(?i:spamcop)']]))
+        result=summarize(value)['lists']['spamcop'];row=result['rules'][0]
+        self.assertTrue(row['mapped']);self.assertEqual('spamcop-txt-to-a',row['migration'])
+        self.assertEqual([0,1.246,0,1.347],result['category_scores']['spam'])
+        self.assertEqual('relay-ip',row['subject']);self.assertFalse(result['review_required'])
+        for function,zone,condition in (('check_rbl_txt','bl.spamcop.net.','custom-pattern'),
+                ('check_rbl_txt','psbl.surriel.com','(?i:spamcop)'),('check_rbl','bl.spamcop.net','(?i:spamcop)')):
+            row=summarize(catalog(rule('CUSTOM',rbl=[function,['set',zone,condition]])))['lists']['spamcop' if 'spamcop' in zone else 'psbl']['rules'][0]
+            self.assertFalse(row['mapped']);self.assertIsNone(row['migration'])
+
+    def test_uri_ip_checks_stay_separate_from_peer_and_domain_mappings(self):
+        value=catalog(*(rule('URI'+str(index),uri=dict(zone='private-key.zen.dq.spamhaus.net',type='A',is_rhsbl=0,subtest='2130706434-2130706434'),flags=flags)
+            for index,flags in enumerate(('net','net a','net ns a'))))
+        rows=summarize(value)['lists']['spamhaus-zen']['rules']
+        self.assertEqual(['uri-nameserver-ip','uri-host-ip','uri-host-and-nameserver-ip'],[row['subject'] for row in rows])
+        self.assertTrue(all(not row['mapped'] and row['migration'] is None for row in rows))
+        self.assertNotIn('private-key',json.dumps(rows))
+
     def test_pure_list_metas_supply_missing_category_without_adding_wrapper_points(self):
         value=catalog(rule('__Z',rbl=['check_rbl',['z','bl.mailspike.net','127.0.0.2']]),
             rule('L5',[0,3.5,0,3.5],rbl=['check_rbl_sub',['z','127.0.0.10']]),
