@@ -182,7 +182,13 @@
    for(const [name,row] of Object.entries(review.replay[scope].rules))paragraph(metas,name+': '+row.expression+' · scores '+row.scores.join(', '));details.append(metas);
   }
   paragraph(details,'Native SMTP positive-list conditions remain limited to recipients using native handling. Managed recipients follow their selected email policy. Provider failures add no points.');
-  for(const row of review.native_policy.entries)paragraph(details,(state.catalog.find(item=>item.id===row.id)?.label||row.id)+' · '+row.categories.join(', ')+(row.condition?' · '+row.condition.operator+' '+row.condition.codes.join(', '):''));
+  for(const row of review.native_policy.entries){
+   const compact=row.condition&&row.condition.codes.length>8;
+   paragraph(details,(state.catalog.find(item=>item.id===row.id)?.label||row.id)+' · '+row.categories.join(', ')+(row.condition?' · '+row.condition.operator+' '+(compact?row.condition.codes.length+' reply codes':row.condition.codes.join(', ')):''));
+   if(compact){
+    const filter=node('details');filter.append(node('summary','Show return-code filter',{className:'button'}),node('pre',row.condition.operator+' '+row.condition.codes.join(', '),{className:'cs-rbl-expression'}));details.append(filter);
+   }
+  }
   target.append(details);
   const confirm=node('input',undefined,{type:'checkbox'}),line=node('p');field(line,'I reviewed these priorities, scores and compatibility changes',confirm);target.append(line);
   const apply=node('button','Apply new RBL setup',{type:'button',className:'button',disabled:true});
