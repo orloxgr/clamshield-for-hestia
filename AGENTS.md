@@ -87,7 +87,7 @@ when the user says that the conversation is discussion only.
   mailbox email. Provide the requested Deliver anyway action for retained mail
   through the normal authorized delivery flow.
 
-## RBLs: agreed design, implementation still required
+## RBLs: agreed design
 
 - Consolidate RBL/URIBL/DNSWL controls and access diagnostics under
   `Settings -> RBLs`. Remove duplicate editable controls elsewhere; navigation

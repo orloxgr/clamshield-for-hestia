@@ -1,6 +1,36 @@
 # RBL implementation and review record
 
-## Current state: settings surface, access tests and broker; activation incomplete
+## Current status — 2026-12-01
+
+Settings → RBLs now provides the administrator controls, access tests, migration
+review, explicit queued Prepare/Apply/Restore, passive observations and separate
+saved/applied state. Existing installations retain their legacy behavior until
+explicit Apply. New installations attempt PSBL alone when mail integration and
+its scanning prerequisites are ready; failure stops that initial attempt, and
+manual choices supersede automatic setup.
+
+Managed equivalent IP lookups run sequentially for the authenticated connecting
+peer. A valid positive prevents later network requests and contributes its
+greatest applicable category score once. Independent reputation, domain/URL,
+content and antivirus checks continue. DBL checks distinct eligible hosts and
+counts only the greatest DBL category contribution once per message.
+
+The guarded complete source suite passes 1,652 tests. Controlled installed
+integration tests cover actual DNS packet suppression and failure progression,
+frozen decisions, native SMTP/IMAP delivery, selected malware tagging/delivery,
+provider and broker outages, native Hestia authorization/UI, active update and
+restart, changed-producer handover, fresh defaults and normal uninstall/reinstall.
+Installation choices, unrelated native configuration and preexisting mail are
+preserved. These controlled tests do not establish a provider subscription,
+real-key entitlement, public resolver availability or production SMTP acceptance.
+Each installation still needs its own authorized access controls and normal
+runtime verification; errors contribute zero points and do not block delivery.
+
+The dated sections below preserve intermediate development milestones. Their
+then-outstanding checklists are superseded by this current acceptance status;
+they do not describe the current activation surface.
+
+## Historical initial implementation — 2026-11-30
 
 On 2026-11-30 the implementation adds core components and native transition hooks:
 

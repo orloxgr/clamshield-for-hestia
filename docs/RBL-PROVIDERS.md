@@ -1,8 +1,10 @@
 # RBL connection review and agreed plugin scope
 
-Reviewed 2026-11-30 against primary provider documentation. This is a design and
-research record, not implementation or installed-runtime acceptance. No provider
-account was created, key used, subscription purchased or server setting changed.
+Reviewed 2026-11-30 against primary provider documentation. This is the connection
+and eligibility research record. That research phase created no provider account,
+used no key and purchased no subscription. The implemented behavior and controlled
+integration acceptance are described in [RBL implementation](RBL-IMPLEMENTATION.md);
+neither research nor synthetic test access establishes an installation's license.
 
 ## What "confirmed" means
 
@@ -17,16 +19,17 @@ Provider limits apply to DNS queries, which need not equal messages or mailboxes
 Do not infer entitlement from the server's mailbox count or a successful DNS reply.
 Use the more specific current terms if marketing text or old instructions conflict.
 
-## Confirmed public/key modes eligible for implementation
+## Supported public/key connection modes
 
 The compact core is SpamRATS, Spamhaus ZEN/DBL and DNSWL. Public alternatives
 below are optional, not an instruction to enable all providers. The user approved
 PSBL-only fresh-install defaults, preserved installed category scores and SpamRATS
 Spam +2, and the initial IP-list priority recorded in `RBL-IMPLEMENTATION.md`.
-Runtime activation and installed acceptance remain outstanding.
+Activation is explicit on existing installations; saving a draft does not apply it.
 
-The source Settings/RBLs draft UI and bounded access tests are now implemented;
-that does not establish installed activation. Test controls use the operator's
+Settings/RBLs, bounded access tests and verified Apply/Restore are implemented.
+Configured keys and a selected checkbox do not establish runtime activation.
+Test controls use the operator's
 published values where available and otherwise the informational
 [RFC5782 test contract](https://www.rfc-editor.org/rfc/rfc5782.html#section-5).
 IPv4 controls are127.0.0.2 (positive) and127.0.0.1 (negative). IPv6-capable lists

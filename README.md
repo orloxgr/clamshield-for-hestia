@@ -173,8 +173,10 @@ clean and known-malicious samples before changing automatic-action eligibility.
   lists and exact-content false-positive exceptions.
 - Searchable quarantine, controlled plain-text preview, queued release with
   native delivery confirmation and separately controlled deletion/retention.
-- SpamAssassin threshold, installed rule scores, overrides, RBL/URIBL controls
-  and DNS-zone restrictions; native mail flags and precedence remain visible.
+- SpamAssassin thresholds and installed rule-score overrides. **Settings → RBLs**
+  manages IP/domain lists, shared provider keys, access tests and DNS restrictions.
+  Equivalent IP blocklists stop after their first valid match; DBL contributes
+  its greatest score once per message. Native mail flags remain visible.
 - Account-scoped history, notifications, source acceptance and delivery recovery.
 
 Email integration uses the installed native Exim and SpamAssassin stack. Only
