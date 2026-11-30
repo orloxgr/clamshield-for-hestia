@@ -47,6 +47,17 @@ class RblControls:
         self.audit.audit(context,'rbl.draft_created','server',{'revision':draft['revision']})
         return dict(draft=draft,inventory=inventory,created=True)
 
+    def preview(self,context):
+        self.authorize(context);inventory=collect(self.settings,deadline=time.monotonic()+35)
+        saved=self.store.read();candidate=proposal(inventory['owned'],fresh=False);changes=[]
+        if saved:
+            for identifier,row in candidate['lists'].items():
+                for category,score in row['scores'].items():
+                    existing=saved['policy']['lists'][identifier]['scores'].get(category)
+                    if existing!=score:changes.append(dict(id=identifier,category=category,saved=existing,proposed=score))
+        self.authorize(context)
+        return dict(inventory=inventory,score_proposals=changes,saved=False,applied=False)
+
     def save(self,context,policy,revision,credentials):
         self.authorize(context)
         draft=self.store.save(policy,expected_revision=revision,credentials=credentials)

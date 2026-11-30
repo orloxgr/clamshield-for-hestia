@@ -1,15 +1,22 @@
 """Actual loopback DNS traffic for ordered queries, bounds and reply semantics."""
 import json
+import os
 import socket
 import struct
 import threading
 import time
 import unittest
+from unittest.mock import Mock,patch
+from pathlib import Path
+from types import SimpleNamespace
+import stat
+import tempfile
 
 from clamshield.errors import ClamShieldError
 from clamshield.rbl_catalog import decode, domain, query_name
 from clamshield.rbl_chain import evaluate
 from clamshield.rbl_dns import Answer, DnsError, Resolver, name_at, parse, question
+from clamshield.rbl_dns import _resolver_owner
 
 
 def wire_name(name):
@@ -108,6 +115,31 @@ class DnsFixture:
 
 
 class CatalogTests(unittest.TestCase):
+    @unittest.skipUnless(os.name=='posix' and getattr(os,'geteuid',lambda:1)()==0,'Guarded root resolver paths')
+    def test_special_resolver_target_is_rejected_without_waiting_for_a_writer(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source=Path(folder)/'resolv.conf';os.mkfifo(source)
+            with patch('clamshield.rbl_dns.Path',return_value=source),self.assertRaises(DnsError):Resolver.system()
+            source.unlink();source.write_text('nameserver 127.0.0.1\n')
+            with patch('clamshield.rbl_dns.Path',return_value=source):
+                resolver=Resolver.system();self.assertEqual(0,resolver.sent_queries)
+                self.assertEqual('127.0.0.1',resolver.servers[0][0])
+
+    @unittest.skipUnless(os.name=='posix','Ubuntu service-owned resolver files')
+    def test_only_canonical_service_owned_resolver_outputs_are_trusted(self):
+        source=Mock();source.lstat.return_value=SimpleNamespace(st_uid=0,st_mode=stat.S_IFLNK|0o777)
+        source.resolve.return_value=Path('/run/systemd/resolve/stub-resolv.conf')
+        info=SimpleNamespace(st_uid=989,st_dev=1,st_ino=2)
+        def entry(path):
+            return SimpleNamespace(st_uid=989 if str(path).endswith('/resolve') else 0,
+                st_mode=stat.S_IFREG|0o644 if str(path).endswith('.conf') else stat.S_IFDIR|0o755,st_dev=1,st_ino=2)
+        with patch('pwd.getpwnam',return_value=SimpleNamespace(pw_uid=989)),patch.object(Path,'lstat',entry):
+            self.assertTrue(_resolver_owner(source,info))
+            source.resolve.return_value=Path('/tmp/foreign-resolver.conf');self.assertFalse(_resolver_owner(source,info))
+            source.resolve.return_value=Path('/run/systemd/resolve/resolv.conf')
+            source.lstat.return_value.st_uid=1000;self.assertFalse(_resolver_owner(source,info))
+            source.lstat.return_value.st_uid=0;info.st_uid=1000;self.assertFalse(_resolver_owner(source,info))
+
     def test_exact_provider_subject_formats(self):
         self.assertEqual(query_name('spamrats-spam', '192.0.2.40', 'FixtureKey'),
                          '40.2.0.192.fixturekey.spam.spamrats.com')

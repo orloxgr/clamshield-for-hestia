@@ -51,6 +51,7 @@ $cs_label=static fn($row)=>($cs_global?($row['owner']??$data['context']['owner']
 .cs #cs-mail-fields>p{display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-bottom:16px}
 .cs #cs-mail-fields>p>label:first-child{min-width:220px}.cs #cs-mail-fields textarea{min-width:min(500px,65vw)}
 .cs #cs-mail-retention-status{overflow-wrap:anywhere}
+.cs .cs-rbl-expression{white-space:pre-wrap;overflow-wrap:anywhere}
 .cs #cs-mail-expiry-history td{white-space:pre-line}
 .cs #cs-scans-list td{white-space:pre-line}
 .cs #cs-scans-list td:nth-child(2){min-width:9em}

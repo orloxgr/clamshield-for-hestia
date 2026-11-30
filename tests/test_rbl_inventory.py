@@ -6,8 +6,8 @@ from clamshield.errors import ClamShieldError
 from clamshield.rbl_inventory import exim_lists,identify,proposal,summarize
 
 
-def rule(name,scores=None,*,rbl=None,uri=None,flags='',dependencies=None):
-    return dict(name=name,scores=scores or [0,0,0,0],rbl=rbl,uri=uri,flags=flags,dependencies=dependencies or [])
+def rule(name,scores=None,*,rbl=None,uri=None,flags='',dependencies=None,meta=None):
+    return dict(name=name,scores=scores or [0,0,0,0],rbl=rbl,uri=uri,flags=flags,dependencies=dependencies or [],meta=meta)
 
 
 def catalog(*rules,**changes):
@@ -16,6 +16,27 @@ def catalog(*rules,**changes):
 
 
 class InventoryTests(unittest.TestCase):
+    def test_pure_list_metas_supply_missing_category_without_adding_wrapper_points(self):
+        value=catalog(rule('__Z',rbl=['check_rbl',['z','bl.mailspike.net','127.0.0.2']]),
+            rule('L5',[0,3.5,0,3.5],rbl=['check_rbl_sub',['z','127.0.0.10']]),
+            rule('__LOW',[0,1,0,1],meta='L5',dependencies=['L5']),
+            rule('ZERO',[0,2.7,0,2.7],meta='__Z && !__LOW',dependencies=['__Z','__LOW']),
+            rule('WRAPPER',[0,.01,0,.01],meta='__Z || L5',dependencies=['__Z','L5']))
+        result=summarize(value);scores=result['lists']['mailspike-bl']['category_scores']
+        self.assertEqual([0,2.7,0,2.7],scores['zero-hour']);self.assertEqual([0,3.5,0,3.5],scores['l5'])
+        self.assertEqual('category-signal',result['meta_rules']['ZERO']['kind'])
+        self.assertEqual('category-signal',result['meta_rules']['WRAPPER']['kind'])
+        self.assertNotIn('__Z',scores)
+
+    def test_absence_and_content_metas_are_not_folded_into_listing_weights(self):
+        result=summarize(catalog(rule('PSBL',[0,2.7,0,2.7],rbl=['check_rbl',['p','psbl.surriel.com']]),
+            rule('ABSENT',[0,1,0,1],meta='!PSBL',dependencies=['PSBL']),
+            rule('CONTENT',[0,1,0,1],meta='HEADER && !PSBL',dependencies=['HEADER','PSBL']),
+            rule('HEADER',[0,1,0,1])))
+        self.assertEqual('mixed',result['meta_rules']['ABSENT']['kind'])
+        self.assertEqual('mixed',result['meta_rules']['CONTENT']['kind'])
+        self.assertEqual([0,2.7,0,2.7],result['lists']['psbl']['category_scores']['spam'])
+
     def test_network_category_scores_are_copied_with_other_score_sets_retained_in_preview(self):
         original=catalog(rule('PSBL',[0,2.7,0,3.1],rbl=['check_rbl',['psbl-lastexternal','psbl.surriel.com.','127.0.0.2']]))
         result=summarize(original);value=proposal(result,fresh=True)
@@ -81,6 +102,7 @@ class InventoryTests(unittest.TestCase):
         public,zones=exim_lists('private-key.zen.dq.spamhaus.net!=127.255.255.252\nbl.spamcop.net=127.0.0.2\ncustom.private.example\n+include_unknown')
         self.assertEqual(('bl.spamcop.net','private-key.zen.dq.spamhaus.net'),zones)
         self.assertEqual(['spamhaus-zen','spamcop',None,None],[row['id'] for row in public['entries']])
+        self.assertEqual({'operator':'!=','codes':['127.255.255.252']},public['entries'][0]['condition'])
         self.assertNotIn('private-key',json.dumps(public));self.assertNotIn('custom.private',json.dumps(public))
         self.assertTrue(exim_lists('zen.spamhaus.org=127.0.0.2/24')[0]['review_required'])
         self.assertEqual(('zen.spamhaus.org',),exim_lists('ZEN.SPAMHAUS.ORG.')[1])
@@ -89,6 +111,19 @@ class InventoryTests(unittest.TestCase):
         self.assertIsNone(identify('nested.private-key.zen.dq.spamhaus.net'))
         self.assertIsNone(identify('-key.zen.dq.spamhaus.net'))
         self.assertTrue(exim_lists('${lookup{private-key}lsearch{/private/file}}')[0]['review_required'])
+
+    def test_native_operational_reply_filter_is_bounded_but_preserves_full_octet(self):
+        codes=','.join('127.255.255.'+str(value) for value in range(256))
+        public,zones=exim_lists('zen.spamhaus.org!='+codes)
+        self.assertEqual(256,len(public['entries'][0]['condition']['codes']))
+        self.assertFalse(public['review_required']);self.assertEqual(('zen.spamhaus.org',),zones)
+        self.assertTrue(exim_lists('zen.spamhaus.org!='+','.join(['127.255.255.252']*513))[0]['review_required'])
+
+    def test_component_list_weights_do_not_spread_to_other_zen_datasets(self):
+        for zone in ('sbl.spamhaus.org','fixture-key.sbl.dq.spamhaus.net'):
+            result=summarize(catalog(rule('SBL',[0,2.5,0,2.5],rbl=['check_rbl',['s',zone]])))['lists']['spamhaus-zen']
+            self.assertEqual([0,2.5,0,2.5],result['category_scores']['sbl'])
+            self.assertIn('xbl',result['missing']);self.assertNotIn('xbl',result['category_scores'])
 
     def test_malformed_parser_data_fails_before_constructing_any_policy(self):
         for value in (catalog(rule('ONE'),rule('ONE')),catalog(rule('BAD',[0,float('nan'),0,0])),

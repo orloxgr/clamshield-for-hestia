@@ -110,5 +110,11 @@ class AccessTests(unittest.TestCase):
             other=dns.resolver();other.servers=[('127.0.0.1',1,2)]
             with self.assertRaises(ClamShieldError):self.access.require(record,resolver=other)
 
+    def test_all_disabled_profile_requires_no_resolver_or_provider_test(self):
+        self.saved=self.store.save(policy(),expected_revision=self.saved['revision'])
+        with self.store.locked() as directory:record=self.store._read(directory)
+        with patch('clamshield.rbl_access.Resolver.system',side_effect=AssertionError('No query path needed')):
+            self.access.require(record)
+
 
 if __name__=='__main__':unittest.main()

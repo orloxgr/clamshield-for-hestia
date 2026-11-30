@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock,patch
 
-from clamshield.errors import Conflict,EngineError
+from clamshield.errors import ClamShieldError,Conflict,EngineError
 from clamshield.rbl_policy import draft
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_transition import RblTransition
@@ -58,9 +58,34 @@ class TransitionTests(unittest.TestCase):
         self.native=patch('clamshield.rbl_transition.acl.candidate',side_effect=lambda **options:
             dict(content='delegated native policy' if options.get('rbl_revision') else 'current legacy policy',native_sha256='f'*64))
         self.native.start();self.addCleanup(self.native.stop)
+        self.access=patch('clamshield.rbl_transition.RblAccess.require')
+        self.access.start();self.addCleanup(self.access.stop)
 
     def prepare(self):return self.controller.prepare(expected_revision=self.saved['revision'])
     def apply(self,plan):return self.controller.apply(expected_revision=self.saved['revision'],review_token=plan['review_token'])
+
+    def test_missing_provider_controls_abort_before_any_file_or_service_action(self):
+        plan=self.prepare();self.access.stop()
+        with patch('clamshield.rbl_access.Resolver.system',return_value=SimpleNamespace(servers=[('127.0.0.1',5353,2)])):
+            with self.assertRaises(ClamShieldError):self.apply(plan)
+        self.assertEqual([],self.controller.actions);self.controller.runtime.suspend.assert_not_called()
+        self.assertFalse(self.controller.config.exists());self.assertFalse(self.controller.plugin.exists())
+        self.assertEqual('current legacy policy',self.policy.read_text())
+
+    def test_unreconciled_native_or_mixed_rules_cannot_be_silently_disabled(self):
+        original=self.controller.plan
+        for native in (False,True):
+            def incompatible(revision):
+                plan,content,policy,inventory=original(revision)
+                if native:plan['zones']=['zen.spamhaus.org']
+                else:inventory={'native':{'meta_rules':{'CONTENT':{'kind':'mixed'}}}}
+                return plan,content,policy,inventory
+            with self.subTest(native=native):
+                self.controller.plan=incompatible;review=self.prepare()
+                with self.assertRaises(Conflict):self.apply(review)
+                self.assertEqual([],self.controller.actions);self.controller.runtime.suspend.assert_not_called()
+                self.assertFalse(self.controller.config.exists())
+        self.controller.plan=original
 
     def test_preparation_is_read_only_for_runtime_and_apply_has_explicit_service_order(self):
         plan=self.prepare();self.assertFalse(plan['applied']);self.assertEqual([],self.controller.actions)

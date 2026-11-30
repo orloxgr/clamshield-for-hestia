@@ -27,6 +27,25 @@ class Answer:
     reason: str | None = None
 
 
+def _resolver_owner(source,info):
+    if info.st_uid==0:return True
+    # Ubuntu systemd-resolved owns its generated files as systemd-resolve.
+    # Accept only its two canonical outputs behind a root-owned /etc link.
+    try:
+        import pwd
+        uid=pwd.getpwnam('systemd-resolve').pw_uid
+        link=source.lstat();target=source.resolve(strict=True)
+        if (uid<=0 or info.st_uid!=uid or link.st_uid!=0 or not stat.S_ISLNK(link.st_mode) or
+                target not in (Path('/run/systemd/resolve/stub-resolv.conf'),Path('/run/systemd/resolve/resolv.conf'))):return False
+        for parent in (Path('/etc'),*target.parents):
+            entry=parent.lstat()
+            allowed={0,uid} if parent==Path('/run/systemd/resolve') else {0}
+            if not stat.S_ISDIR(entry.st_mode) or entry.st_uid not in allowed or entry.st_mode&0o022:return False
+        current=target.lstat()
+        return stat.S_ISREG(current.st_mode) and (current.st_dev,current.st_ino)==(info.st_dev,info.st_ino)
+    except (OSError,KeyError,ImportError,RuntimeError):return False
+
+
 def name_at(packet, offset):
     labels = []
     visited = set()
@@ -174,14 +193,20 @@ class Resolver:
 
     @classmethod
     def system(cls, **kwargs):
-        # Follow the distro's legitimate systemd-resolved symlink. Read only a
-        # bounded, root-owned regular file; no user-supplied resolver path.
+        # Fixed distro resolver path; root-owned data or verified generated
+        # systemd-resolved output, never a browser-supplied file or nameserver.
         try:
-            with Path('/etc/resolv.conf').open('rb') as stream:
+            source=Path('/etc/resolv.conf')
+            fd=os.open(source,os.O_RDONLY|os.O_NONBLOCK|os.O_CLOEXEC)
+            with os.fdopen(fd,'rb') as stream:
                 info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 16384:
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not _resolver_owner(source,info) or
+                        info.st_mode & 0o022 or info.st_size > 16384):
                     raise DnsError('invalid-resolver')
                 content = stream.read(16385).decode('ascii')
+                after=os.fstat(stream.fileno())
+                if any(getattr(info,key)!=getattr(after,key) for key in ('st_dev','st_ino','st_uid','st_gid','st_mode','st_size','st_mtime_ns','st_ctime_ns')):
+                    raise DnsError('invalid-resolver')
             if len(content) > 16384:
                 raise DnsError('invalid-resolver')
             servers = []

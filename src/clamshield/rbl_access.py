@@ -114,7 +114,10 @@ class RblAccess:
     def require(self,record,*,resolver=None):
         """Activation gate; independent eligibility remains administrator-attested."""
         revision=public(record)['revision'];now=time.time()
-        resolver=resolver or Resolver.system(timeout=.5,maximum_queries=8);stamp=resolver_stamp(resolver)
+        if not any(entry['enabled'] for entry in record['policy']['lists'].values()):return
+        try:resolver=resolver or Resolver.system(timeout=.5,maximum_queries=8)
+        except (DnsError,OSError,ValueError):raise ClamShieldError('Mail resolver is unavailable for provider access verification') from None
+        stamp=resolver_stamp(resolver)
         with self.store.locked() as directory:value=checked(self.store._read_json(directory,FILE))
         for identifier,entry in record['policy']['lists'].items():
             if not entry['enabled']:continue

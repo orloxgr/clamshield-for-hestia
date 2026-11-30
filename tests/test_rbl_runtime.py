@@ -39,8 +39,23 @@ class RuntimeTests(unittest.TestCase):
         self.runtime=FixtureRuntime(self.settings)
         self.maps=patch('clamshield.rbl_runtime.inspect',return_value={'dns_query_blocked':dict.fromkeys(ZONES,1)})
         self.maps.start();self.addCleanup(self.maps.stop)
+        self.access=patch('clamshield.rbl_runtime.RblAccess.require')
+        self.access.start();self.addCleanup(self.access.stop)
 
     def activate(self):return self.runtime.activate(expected_revision=self.saved['revision'],zones=[])
+
+    def test_provider_access_gate_precedes_runtime_probes_and_receipt_publication(self):
+        self.access.stop()
+        with patch('clamshield.rbl_access.Resolver.system',return_value=SimpleNamespace(servers=[('127.0.0.1',5353,2)])):
+            with self.assertRaises(ClamShieldError):self.activate()
+        self.assertEqual(0,self.runtime.captures);self.assertEqual(0,self.runtime.probes)
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+
+    def test_access_becoming_stale_during_runtime_proof_cannot_publish_active(self):
+        with patch('clamshield.rbl_runtime.RblAccess.require',side_effect=[None,ClamShieldError('Access changed')]) as gate:
+            with self.assertRaises(ClamShieldError):self.activate()
+        self.assertEqual(2,gate.call_count);self.assertEqual(1,self.runtime.probes)
+        self.assertFalse((self.root/'rbl-applied.json').exists())
 
     def test_smtp_reads_never_wait_for_a_settings_or_transition_lock(self):
         self.activate()

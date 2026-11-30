@@ -106,6 +106,38 @@
   dirty=false;$('cs-rbl-save-status').textContent='Saved draft loaded. Saving choices does not apply them to running mail checks.';
  }
  async function load(){feedback('Reading RBL status…');state=await request('rbl-status');loaded=true;render();feedback('Status refreshed.');}
+ function review(inventory,changes=[]){
+  const target=$('cs-rbl-review');target.replaceChildren();
+  for(const name of ['native','owned']){
+   const item=inventory[name];target.append(node('h4',name==='native'?'Native SpamAssassin':'ClamShield SpamAssassin'));
+   paragraph(target,item.dependent_rules.length+' dependent rules; '+item.unmanaged_dns_rules.length+' independent DNS rules.');
+   for(const [rule,entry] of Object.entries(item.meta_rules||{})){
+    paragraph(target,rule+': '+(entry.kind==='category-signal'?(rule.startsWith('__')?'Provider input; no separate score.':'Included once in its list category scores.'):entry.kind==='mixed'?'Content and list rule — requires verified inputs.':'Expression needs compatibility review.'));
+    if(entry.expression)target.append(node('pre',entry.expression,{className:'cs-rbl-expression'}));
+   }
+   for(const [id,entry] of Object.entries(item.lists))if(entry.review_required)paragraph(target,
+    (state.catalog.find(row=>row.id===id)?.label||id)+': missing '+entry.missing.join(', ')+'; ambiguous '+entry.ambiguous.join(', '));
+  }
+  for(const entry of inventory.exim?.entries||[])if(entry.id){
+   const label=state.catalog.find(row=>row.id===entry.id)?.label||entry.id;
+   const compact=entry.condition&&entry.condition.codes.length>8;
+   paragraph(target,'Native Exim SMTP rejection list: '+label+(entry.condition?' · '+entry.condition.operator+' '+(compact?entry.condition.codes.length+' reply codes':entry.condition.codes.join(', ')):entry.filtered?' · return-code filter needs review':' · all valid listing replies')+(entry.review_required?' · requires review':''));
+   if(compact){
+    const filter=node('details');filter.append(node('summary','Show return-code filter',{className:'button'}),node('pre',entry.condition.operator+' '+entry.condition.codes.join(', '),{className:'cs-rbl-expression'}));target.append(filter);
+   }
+  }else paragraph(target,'Independent native Exim entry '+entry.position+' is retained'+(entry.review_required?' and needs expression review.':'.'));
+  for(const change of changes){
+   const line=node('p'),label=state.catalog.find(row=>row.id===change.id)?.label||change.id;
+   line.append(document.createTextNode(label+' / '+change.category+': saved '+(change.saved??'not recorded')+' → installed proposal '+change.proposed+' '));
+   const use=node('button','Use installed score in draft',{type:'button',className:'button'});
+   use.addEventListener('click',()=>{
+    const details=[...root.querySelectorAll('[data-rbl-list]')].find(item=>item.dataset.rblList===change.id);
+    const input=[...details.querySelectorAll('[data-score]')].find(item=>item.dataset.score===change.category);
+    input.value=String(change.proposed);details.open=true;input.closest('details').open=true;input.focus();changed();
+   });line.append(use);target.append(line);
+  }
+  paragraph(target,'Nothing was saved or applied by this inspection. Review proposed changes before saving the draft.');
+ }
  $('cs-rbl-refresh').addEventListener('click',event=>run(event.currentTarget,load));
  document.addEventListener('clamshield-tab-change',event=>{if(event.detail==='rbls'&&!loaded)run($('cs-rbl-refresh'),load);});
  for(const name of ['input','change'])form.addEventListener(name,event=>{if(!event.target.matches('[data-eligibility]'))changed();});
@@ -127,12 +159,11 @@
  });});
  $('cs-rbl-create').addEventListener('click',event=>run(event.currentTarget,async()=>{
   feedback('Inspecting installed native and ClamShield rule mappings…');const result=await request('rbl-draft-create');
-  await load();const review=$('cs-rbl-review');review.replaceChildren();
-  if(result.inventory){for(const name of ['native','owned']){
-   const item=result.inventory[name];paragraph(review,(name==='native'?'Native':'ClamShield')+': '+item.dependent_rules.length+' dependent composite rules; '+item.unmanaged_dns_rules.length+' independent DNS rules.');
-   for(const [id,entry] of Object.entries(item.lists))if(entry.review_required)paragraph(review,id+': missing '+entry.missing.join(', ')+'; ambiguous '+entry.ambiguous.join(', '));
-  }paragraph(review,'Some existing rules need review before the new setup can be activated.');}
+  await load();if(result.inventory)review(result.inventory);
   feedback('Draft created from installed scores. Existing installation keeps all new lists disabled until reviewed.');
+ }));
+ $('cs-rbl-review-refresh').addEventListener('click',event=>run(event.currentTarget,async()=>{
+  feedback('Inspecting current native rules…');const result=await request('rbl-migration-review');review(result.inventory,result.score_proposals);feedback('Migration inspection complete. Nothing was saved or applied.');
  }));
  $('cs-rbl-diagnostics').addEventListener('click',event=>run(event.currentTarget,async()=>{
   const result=await request('rbl-diagnostics'),target=$('cs-rbl-observations');target.replaceChildren();if(result.error)paragraph(target,result.error);

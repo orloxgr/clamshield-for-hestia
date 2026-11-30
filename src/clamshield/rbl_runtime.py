@@ -22,6 +22,7 @@ from .rbl_decision import Snapshot
 from .rbl_inventory import exim_lists,identify,inspect
 from .rbl_sa import MARKER,verify
 from .rbl_settings import RblSettings,public,validate_record
+from .rbl_access import RblAccess
 from .rbl_subjects import validate as validate_subjects
 
 CONFIG=Path('/etc/spamassassin/zz-clamshield-rbl.cf')
@@ -190,6 +191,7 @@ class RblRuntime:
             if record is None or public(record)['revision']!=expected_revision:
                 raise Conflict('RBL draft changed before activation')
         deadline=time.monotonic()+60
+        RblAccess(self.settings).require(record)
         before=self._capture(expected_revision,zones,deadline=deadline)
         verify(inspect('native')['dns_query_blocked'])
         from .spamassassin import SpamAssassinControls
@@ -197,6 +199,7 @@ class RblRuntime:
         self._probe(expected_revision,before,deadline=deadline)
         if self._capture(expected_revision,zones,deadline=deadline)!=before:
             raise Conflict('RBL runtime changed during activation proof')
+        RblAccess(self.settings).require(record)
         value=receipt(dict(owner='clamshield',schema=1,state='active',record=record,revision=expected_revision,
             zones=zones,proof=before,applied_at=time.time()))
         with self.store.locked() as directory:

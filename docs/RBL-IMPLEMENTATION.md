@@ -28,7 +28,7 @@ On 2026-11-30 the implementation adds core components and native transition hook
 The RBL evaluator now has an internal transition controller, applied-runtime
 reader and per-message broker integration, described in the dated records below.
 The Settings/RBLs surface and administrator draft/save/access/legacy operations
-are implemented. Apply/migration reconciliation, wiring access gates into Apply,
+are implemented. Public Apply/migration reconciliation, verified per-message meta replay,
 per-list current mail observations and lifecycle integration remain unfinished.
 Updating this intermediate commit does not activate the new RBL chain.
 Do not describe it as installed first-match protection. No production SMTP result,
@@ -553,3 +553,57 @@ and dependent-composite migration/key adoption, per-list current mail health,
 startup/update/removal/default initialization, uncertain-action recovery and
 positive installed Apply/Restore/SMTP/native-Hestia UI/lifecycle acceptance. No
 shared configuration/service, real mailbox, real key or live server was changed.
+
+## Migration inspection and conservative meta replay — 2026-11-30
+
+Settings/RBLs now has an explicit read-only Inspect current migration operation.
+It inventories current native/owned rules, shows supported meta expressions and
+native numeric return-code conditions, and compares installed category weights
+with the saved draft. Use installed score in draft changes only the form; explicit
+Save remains necessary. Long return-code filters are collapsed. The root operation
+reauthorizes the current administrator and never initializes or applies settings.
+
+The private SA inventory helper captures original expressions through parser-end
+hooks before SA discards them. A bounded non-executing expression parser handles
+the installed operator subset. Provider-only positive wrappers supply missing
+category weights without adding their wrapper score again; internal __ inputs add
+no points. Component Spamhaus aliases are limited to their own dataset. Eight
+actual installed dependent expressions match Perl truth evaluation in57 fixtures;
+the parsed inventory now maps58 category weights, including Mailspike zero-hour.
+
+The new internal Replay component freezes a credential-free expression/weight plan
+and derives provider inputs from a validated root first-match decision. Disabled,
+skipped, failed, ineligible and unexecuted inputs remain unknown. A known negative
+may support !LIST; a failed or skipped lookup cannot. Independent content can still
+prove an expression even when another input is unknown. DBL positives across
+several domains remain a single signal; incomplete discovery remains incomplete.
+Replay emits a separate bounded adjustment and leaves original engine evidence
+intact. Unsupported conditions, cycles, multiple dependent hits and missing weights
+require review. The installed eight-rule plan compiles with25 content inputs and
+nine provider inputs. This is not yet a bound per-message runtime correction:
+trusted input collection/score-set validation, native rejection replay and broker
+wiring remain required. URI-to-IP legacy rules and TXT predicate migration also
+require reconciliation; unsupported rules must not be silently dropped.
+
+Internal transition/apply attestation now requires current saved-revision access
+controls before mutations/probes and again before receipt publication. All-off
+settings need no resolver. A temporary internal safety refusal prevents a native
+reject or mixed dependent rule from being discarded while replay is unfinished.
+Public Apply remains unavailable. Service observations in positive transition
+tests are injected and do not establish installed activation.
+
+The system resolver reader now accepts Ubuntu systemd-resolved's two canonical
+generated outputs owned by the service account, only through the root-owned /etc
+link with checked directory/file ownership, permissions and descriptor identity.
+Special files are opened nonblocking and rejected before reading. The actual lab
+resolver configuration was read successfully without sending a DNS query.
+
+Final manifest-bound guarded subset:350 tests, zero skips, Python3.14.4, plus
+installed PHP lint/render, Node syntax, existing real Exim private-queue/ABI,
+managed DNS suppression and MIME/DBL maximum proofs. Browser checks against the
+isolated local API verified inspection has no Save/Apply side effect, proposal
+adoption marks an unsaved draft, explicit Save feedback and compact256-code
+filter presentation. This is not installed native-Hestia UI acceptance. Temporary
+tabs/fixture servers were closed; no shared service/configuration or live server
+was changed. Full remaining activation, health, lifecycle and installed acceptance
+scope remains required.

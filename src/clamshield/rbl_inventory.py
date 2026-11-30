@@ -48,6 +48,17 @@ def _codes():
 CODES=_codes()
 
 
+def _scope(identifier,zone,predicate):
+    """Component aliases cannot acquire categories outside their dataset."""
+    if identifier!='spamhaus-zen':return predicate
+    from .native_dnsbl_context import IP_CODES
+    zone=zone.lower().removesuffix('.')
+    component=zone.split('.')[0] if zone.endswith('.spamhaus.org') else zone.split('.')[-4]
+    if component not in IP_CODES:return None
+    codes={'127.0.0.'+str(number) for number in IP_CODES[component]}
+    return lambda code:code in codes and predicate(code)
+
+
 def _predicate(value, *, uri=False):
     """Only bounded reviewed predicate shapes; never eval installed regex code."""
     if value is None:return lambda code:True
@@ -90,7 +101,8 @@ def _validate(catalog):
     checked(catalog['dns_query_blocked'])
     names=set();edges=0
     for row in catalog['rules']:
-        if (not isinstance(row,dict) or set(row)!={'name','scores','flags','rbl','uri','dependencies'} or
+        if (not isinstance(row,dict) or set(row) not in ({'name','scores','flags','rbl','uri','dependencies'},
+                {'name','scores','flags','rbl','uri','dependencies','meta'}) or
                 not isinstance(row['name'],str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',row['name']) or
                 row['name'] in names or not isinstance(row['scores'],list) or len(row['scores'])!=4 or
                 any(value is not None and (type(value) not in (int,float) or not math.isfinite(value) or abs(value)>1e6)
@@ -99,6 +111,8 @@ def _validate(catalog):
                 any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name)
                     for name in row['dependencies'])):
             raise ClamShieldError('Invalid installed RBL rule')
+        if row.get('meta') is not None and (not isinstance(row['meta'],str) or len(row['meta'])>4096):
+            raise ClamShieldError('Invalid installed RBL meta expression')
         names.add(row['name'])
         edges+=len(row['dependencies'])
         if edges>120000:raise ClamShieldError('Installed RBL dependency limit exceeded')
@@ -121,16 +135,13 @@ def _denied(zone,restrictions):
     return bool(matches and max(matches)[1])
 
 
-def summarize(catalog):
-    """Safe preview of parsed configuration, not a running-daemon assertion."""
-    catalog=_validate(catalog);restrictions=checked(catalog['dns_query_blocked'])
+def origins(catalog):
+    """Private parsed predicates; endpoint-bearing rows never leave root."""
     sets=defaultdict(set)
     for row in catalog['rules']:
         if row['rbl']:
             function,args=row['rbl']
             if function!='check_rbl_sub' and len(args)>=2:sets[str(args[0])].add(str(args[1]))
-    rows={identifier:[] for identifier in CATALOG};unmapped=set();managed=set()
-    samples={identifier:{category:[] for category in CATEGORIES[identifier]} for identifier in CATALOG}
     for row in catalog['rules']:
         candidates=[]
         if row['rbl']:
@@ -144,19 +155,78 @@ def summarize(catalog):
             uri=row['uri'];candidates.append((uri.get('zone'),uri.get('subtest'),True,
                 uri.get('type')=='A' and uri.get('is_rhsbl')==1 and 'domains_only' in row['flags'].split()))
         for zone,condition,is_uri,supported in candidates:
-            identifier=identify(zone)
-            if identifier is None:unmapped.add(row['name']);continue
-            managed.add(row['name'])
-            supported &= (CATALOG[identifier].group=='domain-blocklist') == is_uri
-            predicate=_predicate(condition,uri=is_uri) if supported else None
-            enabled=not (catalog['skip_uribl_checks'] if is_uri else catalog['skip_rbl_checks']) and not _denied(zone,restrictions)
-            entry=dict(name=row['name'],scores=list(row['scores']),dns_allowed=enabled,
-                       mapped=predicate is not None,reason=None if predicate else 'unsupported-condition')
-            rows[identifier].append(entry)
-            if predicate is None:continue
-            for category,codes in CODES[identifier].items():
-                hits=[bool(predicate(code)) for code in codes]
-                if any(hits):samples[identifier][category].append((row,all(hits)))
+            yield row,zone,condition,is_uri,supported
+
+
+def meta_inventory(catalog):
+    """Classify pure provider wrappers and mixed content metas without eval."""
+    from .rbl_meta import Expression
+    catalog=_validate(catalog);bindings=defaultdict(list);invalid=set();expressions={}
+    for row,zone,condition,is_uri,supported in origins(catalog):
+        identifier=identify(zone)
+        if identifier is None:
+            invalid.add(row['name']);continue
+        supported &= (CATALOG[identifier].group=='domain-blocklist')==is_uri
+        predicate=_predicate(condition,uri=is_uri) if supported else None
+        if predicate is not None:predicate=_scope(identifier,zone,predicate)
+        if predicate is None:invalid.add(row['name']);continue
+        bindings[row['name']].append((identifier,predicate))
+    leaves={name:entries[0] for name,entries in bindings.items() if len(entries)==1 and name not in invalid}
+    for row in catalog['rules']:
+        if row.get('meta') is None:continue
+        try:
+            expression=Expression(row['meta'])
+            if expression.names!=set(row['dependencies']) or 'multiple' in row['flags'].split():continue
+            expressions[row['name']]=expression
+        except ClamShieldError:continue
+    pure={};pending=dict(expressions)
+    while pending:
+        progressed=False
+        for name,expression in list(pending.items()):
+            if not expression.names or not all(dependency in leaves or dependency in pure for dependency in expression.names):continue
+            identifiers={leaves[dependency][0] if dependency in leaves else pure[dependency] for dependency in expression.names}
+            if len(identifiers)!=1:continue
+            # Absence-based policies are not positive listing/category wrappers.
+            # They remain separate metas; errors must not turn !LIST into a hit.
+            if expression.truth(dict.fromkeys(expression.names,0)) is not False:continue
+            pure[name]=identifiers.pop();del pending[name];progressed=True
+        if not progressed:break
+    return leaves,expressions,pure
+
+
+def summarize(catalog):
+    """Safe preview of parsed configuration, not a running-daemon assertion."""
+    catalog=_validate(catalog);restrictions=checked(catalog['dns_query_blocked'])
+    rows={identifier:[] for identifier in CATALOG};unmapped=set();managed=set()
+    samples={identifier:{category:[] for category in CATEGORIES[identifier]} for identifier in CATALOG}
+    folded={identifier:{category:[] for category in CATEGORIES[identifier]} for identifier in CATALOG}
+    for row,zone,condition,is_uri,supported in origins(catalog):
+        identifier=identify(zone)
+        if identifier is None:unmapped.add(row['name']);continue
+        managed.add(row['name'])
+        supported &= (CATALOG[identifier].group=='domain-blocklist') == is_uri
+        predicate=_predicate(condition,uri=is_uri) if supported else None
+        if predicate is not None:predicate=_scope(identifier,zone,predicate)
+        enabled=not (catalog['skip_uribl_checks'] if is_uri else catalog['skip_rbl_checks']) and not _denied(zone,restrictions)
+        entry=dict(name=row['name'],scores=list(row['scores']),dns_allowed=enabled,
+                   mapped=predicate is not None,reason=None if predicate else 'unsupported-condition')
+        rows[identifier].append(entry)
+        if predicate is None:continue
+        for category,codes in CODES[identifier].items():
+            hits=[bool(predicate(code)) for code in codes]
+            if any(hits):samples[identifier][category].append((row,all(hits)))
+    leaves,expressions,pure=meta_inventory(catalog)
+    by_name={row['name']:row for row in catalog['rules']}
+    for name,identifier in pure.items():
+        row=by_name[name]
+        if name.startswith('__'):continue
+        for category,codes in CODES[identifier].items():
+            hits=[]
+            for code in codes:
+                values={leaf:int(provider==identifier and predicate(code)) for leaf,(provider,predicate) in leaves.items()}
+                for meta,provider in pure.items():values[meta]=int(bool(expressions[meta].truth(values)))
+                hits.append(bool(values[name]))
+            if any(hits):folded[identifier][category].append((row,all(hits)))
     # Follow transitive meta dependencies. Suppressing a lookup can also change
     # compound/negated rules; make that visible for explicit migration review.
     reverse=defaultdict(set)
@@ -175,15 +245,22 @@ def summarize(catalog):
             public=[(row,whole) for row,whole in candidates if not row['name'].startswith('__')]
             charged=[(row,whole) for row,whole in public if any(value not in (None,0) for value in row['scores'])]
             if not charged:charged=[(row,whole) for row,whole in public if whole and all(value==0 for value in row['scores'])][:1]
-            if not charged:missing.append(category);continue
-            if (len(charged)!=1 or not charged[0][1] or any(value is None or abs(value)>100 or
+            wrapped=[(row,whole) for row,whole in folded[identifier][category] if any(value not in (None,0) for value in row['scores'])]
+            if not charged and not wrapped:missing.append(category);continue
+            combined=charged+wrapped
+            if (len(charged)>1 or any(not whole for _row,whole in combined) or any(value is None or abs(value)>100 or
                     (value>0 if CATALOG[identifier].group=='ip-reputation' else value<0)
-                    for value in charged[0][0]['scores'])):
+                    for row,_whole in combined for value in row['scores'])):
                 ambiguous.append(category);continue
-            weights[category]=list(charged[0][0]['scores'])
+            choose=min if CATALOG[identifier].group=='ip-reputation' else max
+            weights[category]=[choose(row['scores'][index] for row,_whole in combined) for index in range(4)]
         lists[identifier]=dict(rules=entries,category_scores=weights,missing=sorted(missing),
             ambiguous=sorted(ambiguous),review_required=bool(missing or ambiguous or any(not row['mapped'] for row in entries)))
-    return dict(schema=1,source='parsed-configuration',version=catalog['version'],lists=lists,
+    metas={name:dict(expression=expressions[name].text if name in expressions else None,
+            dependencies=by_name[name]['dependencies'],scores=by_name[name]['scores'],
+            kind='category-signal' if name in pure else 'mixed' if name in expressions else 'unsupported',
+            provider=pure.get(name)) for name in sorted(dependent)}
+    return dict(schema=1,source='parsed-configuration',version=catalog['version'],lists=lists,meta_rules=metas,
                 dependent_rules=sorted(dependent),unmanaged_dns_rules=sorted(unmapped),
                 skip_rbl_checks=bool(catalog['skip_rbl_checks']),skip_uribl_checks=bool(catalog['skip_uribl_checks']))
 
@@ -211,6 +288,7 @@ def exim_lists(text):
         identifier=identify(re.split(r'[!=]',entry,maxsplit=1)[0])
         supported=bool(match)
         if match and match[3]:
+            if len(match[3].split(','))>512:supported=False
             try:
                 for code in match[3].split(','):ipaddress.IPv4Address(code)
             except ipaddress.AddressValueError:supported=False
@@ -218,7 +296,9 @@ def exim_lists(text):
         if delegate:zones.append(match[1].lower().removesuffix('.'))
         result.append(dict(position=index+1,id=identifier,can_delegate=delegate,
             filtered=bool(match and match[2]),review_required=bool(
-                identifier and not supported or not match and entry!='+include_unknown')))
+                identifier and not supported or not match and entry!='+include_unknown'),
+            condition=dict(operator=match[2],codes=sorted(set(match[3].split(','))))
+                if delegate and match[2] else None))
     return dict(source='native-list-file',entries=result,review_required=any(row['review_required'] for row in result)),tuple(sorted(set(zones)))
 
 

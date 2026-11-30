@@ -22,7 +22,7 @@ class ControlTests(unittest.TestCase):
 
     def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
         with patch('clamshield.rbl_controls.RblControls') as controls:
-            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save'):
+            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review'):
                 with self.subTest(action=action),self.assertRaises(AccessDenied):
                     self.app().dispatch(dict(actor='alice',action=action,admin=True,role='admin',credentials={'spamhaus':'fixture-secret'}))
             controls.assert_not_called()
@@ -47,6 +47,14 @@ class ControlTests(unittest.TestCase):
         with patch('clamshield.rbl_controls.collect',side_effect=replaced):
             with self.assertRaises(AccessDenied):self.request('rbl-draft-create')
         self.assertIsNone(RblSettings(self.settings).read())
+
+    def test_current_migration_review_proposes_score_changes_without_saving(self):
+        saved=self.initialize();before=(self.settings.state/'rbl-settings.json').read_bytes()
+        inventory=dict(owned=dict(lists={'psbl':dict(category_scores={'spam':[0,3.123,0,3.123]})}))
+        with patch('clamshield.rbl_controls.collect',return_value=inventory):result=self.request('rbl-migration-review')
+        self.assertFalse(result['saved']);self.assertFalse(result['applied'])
+        self.assertEqual([dict(id='psbl',category='spam',saved=2.7,proposed=3.123)],result['score_proposals'])
+        self.assertEqual(before,(self.settings.state/'rbl-settings.json').read_bytes())
 
     def test_save_masks_keys_and_audit_never_contains_credentials(self):
         saved=self.initialize()

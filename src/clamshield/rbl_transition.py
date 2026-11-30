@@ -25,7 +25,8 @@ from .quarantine import rename_noreplace
 from .rbl_inventory import collect,inspect
 from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime
 from .rbl_sa import render,verify
-from .rbl_settings import RblSettings
+from .rbl_settings import RblSettings,public
+from .rbl_access import RblAccess
 from . import native_acl_runtime as acl
 
 FILENAME='rbl-transition.json'
@@ -347,6 +348,16 @@ class RblTransition:
                 raise Conflict('Prepare and review the current RBL change before applying')
             self.consistent(value);plan,content,policy,_inventory=self.plan(expected_revision)
             if value.get('plan')!=plan:raise Conflict('RBL configuration changed since review; prepare again')
+            # These existing policies must be replayed from verified message
+            # evidence before a public Apply can enable this transition. Never
+            # silently drop a native reject or let !RBL acquire false points.
+            mixed=any(entry.get('kind')!='category-signal' for scope in ('native','owned')
+                for entry in _inventory.get(scope,{}).get('meta_rules',{}).values())
+            if mixed or plan['zones']:
+                raise Conflict('Native reject and dependent content rules need verified migration before applying RBL setup')
+            with self.store.locked() as directory:record=self.store._read(directory)
+            if record is None or public(record)['revision']!=expected_revision:raise Conflict('RBL settings changed before access verification')
+            RblAccess(self.settings).require(record)
             if value['state']=='active':
                 current=self.runtime.status()
                 if current.get('verified') and current.get('revision')==expected_revision:
