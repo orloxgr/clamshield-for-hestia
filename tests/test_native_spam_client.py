@@ -17,6 +17,19 @@ def report(score='1000.813',threshold='5.0',text=b'Native rule report\n'):
 
 
 class NativeSpamClientTests(unittest.TestCase):
+    def test_bound_subject_metadata_is_read_only_when_expected_and_cannot_come_from_legacy_text(self):
+        import json
+        from test_rbl_subjects import evidence,PREFIX
+        payload=report(text=('Native report\n'+PREFIX+json.dumps(evidence())+'\n').encode())
+        self.assertNotIn('rbl_subjects',NativeSpamAssassin.parse(payload))
+        value=NativeSpamAssassin.parse(payload,rbl_revision='a'*64,rbl_producer='b'*64)
+        self.assertEqual(value['rbl_subjects']['domains'],['example.org'])
+        for raw,options in ((report(),dict(rbl_revision='a'*64,rbl_producer='b'*64)),
+                (payload,dict(rbl_revision='a'*64)),(payload,dict(rbl_revision='a'*64,rbl_producer='c'*64)),
+                (report(text=(PREFIX+json.dumps(evidence())+'\n'+PREFIX+json.dumps(evidence())).encode()),
+                 dict(rbl_revision='a'*64,rbl_producer='b'*64))):
+            with self.subTest(options=options),self.assertRaises(EngineError):NativeSpamAssassin.parse(raw,**options)
+
     def test_starting_native_worker_is_observed_on_same_connection_within_deadline(self):
         group='/system.slice/spamd.service'
         class FakePath:

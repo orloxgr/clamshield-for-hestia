@@ -13,7 +13,7 @@ import socket
 import subprocess
 import time
 
-from .errors import EngineError
+from .errors import ClamShieldError, EngineError
 from .mail_bridge import process_start,validate_snapshot
 from .mail_scanners import _remaining,_read
 
@@ -90,7 +90,7 @@ def connect(deadline):
 
 
 class NativeSpamAssassin:
-    def scan(self,fd,*,deadline):
+    def scan(self,fd,*,deadline,rbl_revision=None,rbl_producer=None):
         info=validate_snapshot(fd)
         try:
             with connect(deadline) as (connection,peer):
@@ -104,10 +104,10 @@ class NativeSpamAssassin:
                 if process_start(peer['pid'])!=peer['birth']:raise EngineError('Native spamd process changed during scanning')
         except (OSError,ValueError,subprocess.SubprocessError) as exc:
             raise EngineError('Native SpamAssassin is unavailable') from exc
-        return self.parse(response)
+        return self.parse(response,rbl_revision=rbl_revision,rbl_producer=rbl_producer)
 
     @staticmethod
-    def parse(response):
+    def parse(response,*,rbl_revision=None,rbl_producer=None):
         try:
             head,separator,body=response.partition(b'\r\n\r\n')
             lines=head.decode('ascii').split('\r\n')
@@ -133,6 +133,12 @@ class NativeSpamAssassin:
             metric=int((score+.001)*10)/10
             text=report.decode('utf-8')
             if any(ord(char)<32 and char not in '\n\r\t' for char in text):raise ValueError()
-            return dict(score=metric,engine_score=score,required_score=threshold,report=text,source='native-spamd-report')
-        except (ValueError,UnicodeError,IndexError) as exc:
+            result=dict(score=metric,engine_score=score,required_score=threshold,report=text,source='native-spamd-report')
+            if rbl_revision is not None:
+                if not isinstance(rbl_producer,str) or not re.fullmatch(r'[a-f0-9]{64}',rbl_producer):raise ValueError()
+                from .rbl_subjects import parse
+                result['rbl_subjects']=parse(text,revision=rbl_revision,producer_sha256=rbl_producer)
+            elif rbl_producer is not None:raise ValueError()
+            return result
+        except (ValueError,UnicodeError,IndexError,ClamShieldError) as exc:
             raise EngineError('Native SpamAssassin returned an invalid report') from exc

@@ -169,6 +169,8 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
                     raise ClamShieldError('Invalid SpamAssassin contribution report') from exc
                 base['spamassassin'].update({key: detail[key] for key in ('rules', 'engine_version', 'rules_version', 'reporter_sha256')})
                 base['spamassassin']['dns_observations']=detail.get('dns_observations',[])
+                if 'rbl_subjects' in detail:
+                    base['spamassassin']['rbl_subjects']=deepcopy(detail['rbl_subjects'])
     except ClamShieldError:
         return incomplete()
     if 'rbl_report' in scan:

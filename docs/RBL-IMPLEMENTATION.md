@@ -196,3 +196,57 @@ suite passes 14 portable checks on Windows and skips its three Linux mail-policy
 checks there; all 17 run in the guarded Linux subset. No shared service/config,
 real mailbox, public provider or live server was changed. This is still not
 installed SMTP/UI/lifecycle acceptance or an activated RBL setup.
+
+## MIME/URI producer and independent malware checks — 2026-11-30
+
+The owned `tools/rbl-subjects.pm` plugin now uses SpamAssassin's existing
+`get_uri_detail_list()` API for decoded text/HTML, registered-domain boundaries
+and configured URI exclusions. It runs from `parsed_metadata` under the normal
+message-check deadline. Report generation reads the checked cache and does not
+start DNS. Administrator-configured CNAME discovery remains SpamAssassin's own
+behavior; no separate URL parser, page fetcher or provider lookup was added.
+
+Only sorted unique eligible domains leave the producer, never URI paths/query
+strings. IP-literal links are excluded from DBL; configured mailto/domain skips
+are honored. More than 20 domains, truncated URI parsing and failed discovery
+remain incomplete. Empty completed discovery is distinct from missing evidence.
+
+Producer evidence binds the message to its policy revision, exact plugin source
+digest, managed-zone digest and final effective DNS delegation map. Later tighter
+allows invalidate that proof. A one-shot probe rule verifies the same loaded
+revision/delegation without changing normal message scores. It is an activation
+building block, not an activation command or an installed-process receipt.
+
+The existing owned JSON report can carry this evidence. The authenticated native
+REPORT client has an explicit revision/source-bound parser; legacy calls retain
+their previous behavior. It rejects missing, duplicated, nonterminal or foreign
+producer records. `Snapshot.check_discovered()` verifies that binding before any
+RBL query, then retains incomplete discovery while evaluating available subjects.
+Historical mail policy snapshots retain the detached subject evidence separately
+from actual RBL contributions. No broker invocation or new Apply control is
+exposed yet; its unverified-delegation fallback gate remains.
+
+Scanner stages now retain independent results after a controlled engine failure.
+In particular, failed SpamAssassin/reporting does not skip YARA and decoded MIME
+attachments while time remains. All stages share the existing deadline; errors
+remain incomplete, preserve confirmed malware and follow the selected handling.
+Only controlled error class names are retained, not private exception messages.
+
+The guarded current-source harness passed 219 tests without skips, including
+actual source-archive/helper validation. Six real isolated unprivileged
+SpamAssassin cases cover base64 HTML plus plain-text duplicate links, later
+delegation override, 21 domains, no links, truncated HTML URI and discovery with
+the ordinary URI rule disabled. Both native text and owned JSON parsers accept
+only appropriately bound evidence. The reporting phase runs with network-send
+methods disabled in the fixture, proving it does not initiate DNS.
+
+The actual MIME-derived two domains then passed through the frozen evaluator and
+loopback DNS: per-domain contributions 2.5 and 4 yielded total 4, with both domains
+queried and no key in decision evidence. Existing real Exim private-queue ABI,
+derived-config expansion and independent native SA packet controls still pass.
+An initial fixture timeout was traced to SA dropping a custom DNS port for its
+Net::DNS CNAME path, sending to unused loopback port 53. The fixture now explicitly
+binds that path to the same loopback server; no production resolver change was
+made. No shared service/config, public provider, real mailbox or live server was
+touched. Installed dual-daemon activation, migration, root UI/actions, access
+tests and SMTP/update/removal acceptance remain required by the full goal.

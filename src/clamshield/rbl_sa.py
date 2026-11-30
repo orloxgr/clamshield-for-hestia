@@ -5,6 +5,7 @@ transition must inventory the effective configuration, bind its revision and
 verify both native and owned daemons. Existing source settings remain intact.
 """
 import re
+from pathlib import PurePosixPath
 
 from .errors import ClamShieldError, EngineError
 from .rbl_catalog import CATALOG
@@ -40,7 +41,7 @@ def checked(restrictions):
     return result
 
 
-def render(restrictions):
+def render(restrictions, *, revision=None, plugin=None):
     """Override also tighter existing allows, without clearing unrelated policy.
 
     More-specific matches win in SpamAssassin. Denying only parent zones could
@@ -50,7 +51,19 @@ def render(restrictions):
     """
     current = checked(restrictions)
     zones = set(ZONES) | {zone for zone in current if _inside(zone)}
-    return MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(zones))
+    text = MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(zones))
+    if revision is None and plugin is None:
+        return text
+    if (not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision) or
+            not isinstance(plugin, str) or not re.fullmatch(r'/[A-Za-z0-9_./-]+', plugin) or
+            '..' in PurePosixPath(plugin).parts):
+        raise ClamShieldError('Invalid RBL URI integration binding')
+    return (text + 'loadplugin ClamShield::RblSubjects ' + plugin + '\n'
+            'clamshield_rbl_revision ' + revision + '\n' +
+            ''.join('clamshield_rbl_managed_zone ' + zone + '\n' for zone in ZONES) +
+            'report CLAMSHIELD-RBL/1 _CLAMSHIELDRBLSUBJECTS_\n' +
+            'header CLAMSHIELD_RBL_READY_' + revision[:16] + " eval:check_clamshield_rbl('" + revision + "')\n" +
+            'score CLAMSHIELD_RBL_READY_' + revision[:16] + ' 0.001\n')
 
 
 def verify(restrictions):

@@ -89,6 +89,25 @@ class DecisionTests(unittest.TestCase):
                     self.check(dns, 'psbl', native=request(**values))
             self.assertEqual(dns.events, [])
 
+    def test_discovery_binding_is_required_before_any_query_and_partial_coverage_is_retained(self):
+        from test_rbl_subjects import evidence
+        snapshot = Snapshot(policy('psbl', 'spamhaus-dbl'), {'spamhaus': 'fixture-key'}, REVISION)
+        with DnsFixture(lambda data, name, _: reply(data, ['127.0.1.2'] if '.dbl.' in name else ['127.0.0.2'])) as dns:
+            for changes in (dict(revision='f'*64), dict(producer_sha256='f'*64),
+                            dict(delegated=False,complete=False,reason='delegation-unverified')):
+                with self.subTest(changes=changes),self.assertRaises(ClamShieldError):
+                    snapshot.check_discovered(request(), evidence(**(dict(revision=REVISION) | changes)),
+                        producer_sha256='b'*64, resolver=dns.resolver(), deadline=time.monotonic()+2)
+            self.assertEqual(dns.events, [])
+            with self.assertRaises(ClamShieldError):
+                snapshot.check_discovered(request(),evidence(revision=REVISION),producer_sha256=None,
+                    resolver=dns.resolver(),deadline=time.monotonic()+2)
+            result=snapshot.check_discovered(request(), evidence(revision=REVISION,complete=False,reason='discovery-limit'),
+                producer_sha256='b'*64,resolver=dns.resolver(),deadline=time.monotonic()+2)
+            self.assertEqual(result['score'],5.2)
+            self.assertFalse(result['complete'])
+            self.assertEqual(len(dns.events),2)
+
     def test_snapshot_is_immutable_and_does_not_reuse_changed_keys_or_policy(self):
         value = policy('spamrats-spam')
         keys = {'spamrats': 'fixture-key'}

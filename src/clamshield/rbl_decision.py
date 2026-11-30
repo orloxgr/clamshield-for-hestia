@@ -59,6 +59,20 @@ class Snapshot:
         object.__setattr__(self, '_policy', _json(policy))
         object.__setattr__(self, '_keys', _json(keys))
 
+    def check_discovered(self, request, discovery, *, producer_sha256, resolver, deadline):
+        """Bind trusted scanner URI evidence to this message's frozen revision.
+
+        The caller must still verify activation/process ownership. Unverified
+        metadata cannot issue even an IP query using a partially delegated setup.
+        """
+        from .rbl_subjects import validate as validate_subjects
+        if not isinstance(producer_sha256,str) or not re.fullmatch(r'[a-f0-9]{64}',producer_sha256):
+            raise ClamShieldError('RBL discovery requires its verified producer identity')
+        discovery = validate_subjects(discovery, revision=self.revision,
+            producer_sha256=producer_sha256, require_delegation=True)
+        return self.check(request, domains=discovery['domains'],
+            domains_complete=discovery['complete'], resolver=resolver, deadline=deadline)
+
     def check(self, request, *, domains, domains_complete, resolver, deadline):
         """Use actual connecting peer only; never parse Received/header identities.
 

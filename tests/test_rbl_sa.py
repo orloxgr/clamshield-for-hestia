@@ -5,6 +5,16 @@ from clamshield.rbl_sa import ZONES, checked, render, verify
 
 
 class DelegationTests(unittest.TestCase):
+    def test_subject_producer_binding_is_explicit_and_cannot_inject_configuration(self):
+        text=render({},revision='a'*64,plugin='/etc/spamassassin/clamshield-rbl-subjects.pm')
+        self.assertIn('clamshield_rbl_revision '+'a'*64,text)
+        self.assertEqual(text.count('clamshield_rbl_managed_zone '),len(ZONES))
+        self.assertIn('report CLAMSHIELD-RBL/1 _CLAMSHIELDRBLSUBJECTS_',text)
+        self.assertNotIn('loadplugin',render({}))
+        for revision,plugin in (('a'*64,None),(None,'/tmp/valid.pm'),('bad','/tmp/valid.pm'),
+                               ('a'*64,'/tmp/file\nscore BAD 9'),('a'*64,'/tmp/../foreign.pm')):
+            with self.assertRaises(ClamShieldError):render({},revision=revision,plugin=plugin)
+
     def test_tighter_allows_are_explicitly_denied_but_unrelated_choices_remain(self):
         source = {'*': 1, 'psbl.surriel.com': 0, '8.8.8.8.psbl.surriel.com': 0,
                   'fixture-key.zen.dq.spamhaus.net': 0, 'admin-list.example': 0}

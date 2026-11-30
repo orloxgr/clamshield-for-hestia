@@ -138,8 +138,11 @@ class SpamAssassin:
                 report = parse(body)
                 if abs(report['score'] - value) > .051 or abs(report['threshold'] - threshold) > .051:
                     raise ValueError('SpamAssassin header and contribution report disagree')
-                return {key: report[key] for key in ('score', 'threshold', 'rules', 'revision', 'engine_version', 'rules_version', 'reporter_sha256')} | {
+                result = {key: report[key] for key in ('score', 'threshold', 'rules', 'revision', 'engine_version', 'rules_version', 'reporter_sha256')} | {
                     'symbols': sorted(rule['name'] for rule in report['rules']), 'dns_observations': report.get('dns_observations',[])}
+                if 'rbl_subjects' in report:
+                    result['rbl_subjects'] = report['rbl_subjects']
+                return result
             text = body.decode('ascii').strip('\r\n')
             symbols = text.split(',') if text else []
             if len(symbols) > 1000 or any(not re.fullmatch('[A-Za-z0-9_]{1,128}', symbol) for symbol in symbols):
@@ -327,19 +330,29 @@ class MailScanner:
         result = {'complete': False, 'sha256': digest_snapshot(fd), 'spam_score': None,
                   'spam_symbols': [], 'detections': [], 'errors': []}
         try:
+            _remaining(deadline)
             for signature in self.clamav.scan(fd, deadline=deadline):
                 origin = self.resolve_signature(signature)
                 if origin is None:continue
                 validate_origin(origin)
                 result['detections'].append({'engine': 'clamav', 'signature': signature, 'category': 'malware',
                                              'provider': 'unclassified', **origin})
+        except (EngineError, ClamShieldError, OSError) as exc:
+            result['errors'].append(type(exc).__name__)
+        try:
+            _remaining(deadline)
             spam = self.spamassassin.scan(fd, deadline=deadline)
             result.update(spam_score=spam['score'], spam_threshold=spam['threshold'], spam_symbols=spam['symbols'])
             if 'rules' in spam:
                 result['spam_report'] = {key: spam[key] for key in
                                         ('score', 'threshold', 'rules', 'engine_version', 'rules_version', 'reporter_sha256')}
                 result['spam_report']['dns_observations']=spam.get('dns_observations',[])
+                if 'rbl_subjects' in spam:
+                    result['spam_report']['rbl_subjects']=spam['rbl_subjects']
                 result['spamassassin_revision'] = spam['revision']
+        except (EngineError, ClamShieldError, OSError) as exc:
+            result['errors'].append(type(exc).__name__)
+        try:
             if self.yara is not None:
                 seen = set()
                 result['yara_targets_scanned'] = 0
@@ -376,9 +389,9 @@ class MailScanner:
             if len(result['detections']) > 1000:
                 raise EngineError('Mail match limit exceeded')
             _remaining(deadline)
-            result['complete'] = True
+            result['complete'] = not result['errors']
         except (EngineError, ClamShieldError, OSError) as exc:
             # Only controlled error types; never include paths/message contents.
-            result['errors'] = [type(exc).__name__]
+            result['errors'].append(type(exc).__name__)
         result['elapsed_seconds'] = time.monotonic() - started
         return result

@@ -125,7 +125,7 @@ sub report {
     $entry->{score} += $hit->{score};
     $entry->{hits}++;
   }
-  return JSON::PP->new->canonical->ascii->encode({
+  my $result = {
     version=>1, reporter_sha256=>$reporter_sha256,
     complete=>($pms->{clamshield_report_overflow} ||
                           $pms->{rule_errors} || $pms->{deadline_exceeded}) ? 0 : 1,
@@ -134,6 +134,12 @@ sub report {
     rules_version=>$pms->get_tag('RULESVERSION') // '',
     rules=>[map { $rules{$_} } sort keys %rules],
     dns_observations=>dns_observations($pms),
-  });
+  };
+  if ($pms->{conf}->{clamshield_rbl_revision}) {
+    my $subjects = eval { JSON::PP->new->decode($pms->get_tag('CLAMSHIELDRBLSUBJECTS') // '') };
+    if (ref($subjects) eq 'HASH') { $result->{rbl_subjects} = $subjects; }
+    else { $result->{complete} = 0; }
+  }
+  return JSON::PP->new->canonical->ascii->encode($result);
 }
 1;

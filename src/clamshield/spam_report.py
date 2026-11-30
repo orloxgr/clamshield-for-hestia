@@ -12,7 +12,7 @@ def number(value):
 
 def validate(value):
     if (not isinstance(value, dict) or
-            set(value)-{'dns_observations'} != {'version', 'complete', 'score', 'threshold', 'engine_version', 'rules_version', 'rules', 'reporter_sha256'} or
+            set(value)-{'dns_observations', 'rbl_subjects'} != {'version', 'complete', 'score', 'threshold', 'engine_version', 'rules_version', 'rules', 'reporter_sha256'} or
             type(value['version']) is not int or value['version'] != 1 or
             type(value['complete']) is not int or value['complete'] != 1):
         raise ValueError('Incomplete SpamAssassin contribution report')
@@ -21,6 +21,13 @@ def validate(value):
     number(value['score']); number(value['threshold'])
     from .dns_health import validate as validate_dns
     validate_dns(value.get('dns_observations',[]))
+    if 'rbl_subjects' in value:
+        from .rbl_subjects import validate as validate_subjects
+        from .errors import ClamShieldError
+        try:
+            validate_subjects(value['rbl_subjects'])
+        except ClamShieldError:
+            raise ValueError('Invalid RBL URI discovery report') from None
     for key in ('engine_version', 'rules_version'):
         if not isinstance(value[key], str) or not re.fullmatch(r'[A-Za-z0-9.,_-]{0,128}', value[key]):
             raise ValueError('Invalid SpamAssassin data version')

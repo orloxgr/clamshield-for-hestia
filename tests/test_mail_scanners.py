@@ -31,6 +31,15 @@ def contribution_response(score=5.6, **changes):
 
 
 class MailReportTests(unittest.TestCase):
+    def test_owned_report_preserves_only_valid_bound_uri_subject_metadata(self):
+        from test_rbl_subjects import evidence
+        result=SpamAssassin.parse(contribution_response(rbl_subjects=evidence()),require_details=True)
+        self.assertEqual(result['rbl_subjects']['domains'],['example.org'])
+        for metadata in (evidence(private_url='secret'),evidence(domains=['http://secret.example/private']),
+                         evidence(zones_sha256='f'*64)):
+            with self.subTest(metadata=metadata),self.assertRaises(EngineError):
+                SpamAssassin.parse(contribution_response(rbl_subjects=metadata),require_details=True)
+
     def test_dns_metadata_is_bounded_and_never_accepts_private_query_labels(self):
         observation=dict(zone='sa-trusted.bondedsender.org',state='blocked')
         self.assertEqual([observation],SpamAssassin.parse(contribution_response(dns_observations=[observation]),require_details=True)['dns_observations'])
@@ -185,6 +194,42 @@ class MailScannerTests(unittest.TestCase):
         decision=evaluate(DEFAULTS|dict(enabled=True),report,sender='',sha256=report['sha256'])
         self.assertEqual('deliver',decision['action']);self.assertEqual(2.395,decision['spam_score'])
         self.assertEqual([observation],decision['spamassassin']['dns_observations'])
+
+    def test_spam_failure_keeps_independent_decoded_attachment_malware_check_and_delivery_choice(self):
+        class Clam:
+            def scan(self,fd,**kwargs):return []
+        class BrokenSpam:
+            def scan(self,fd,**kwargs):raise EngineError('Private diagnostic must not leak')
+        class Yara:
+            def scan(self,path,**kwargs):
+                if b'INERT_ATTACHMENT_PATTERN' in Path(path).read_bytes():
+                    yield dict(engine='yara',signature='Inert.Attachment',provider='local')
+        message=EmailMessage();message.set_content('Body')
+        message.add_attachment(b'INERT_ATTACHMENT_PATTERN',maintype='application',subtype='octet-stream',cte='base64')
+        report=MailScanner(Clam(),BrokenSpam(),yara=Yara()).scan(self.mime_fd(message.as_bytes(policy=SMTP)))
+        self.assertFalse(report['complete'])
+        self.assertEqual(['EngineError'],report['errors'])
+        self.assertEqual(3,report['yara_targets_scanned'])
+        self.assertEqual(['Inert.Attachment'],[hit['signature'] for hit in report['detections']])
+        for action in ('deliver','tag','reject','quarantine'):
+            decision=evaluate(DEFAULTS|dict(enabled=True,malware_action=action),report,sender='',sha256=report['sha256'])
+            self.assertEqual(action,decision['action'])
+            self.assertEqual('malware',decision['classification'])
+            self.assertFalse(decision['scan_complete'])
+        self.assertNotIn('Private diagnostic',str(report))
+
+    def test_antivirus_failure_does_not_skip_independent_spam_or_yara_checks(self):
+        visited=[]
+        class BrokenClam:
+            def scan(self,fd,**kwargs):raise EngineError('No engine')
+        class Spam:
+            def scan(self,fd,**kwargs):
+                visited.append('spam');return dict(score=0,threshold=5,symbols=[])
+        class Yara:
+            def scan(self,path,**kwargs):visited.append('yara');return []
+        report=MailScanner(BrokenClam(),Spam(),yara=Yara()).scan(self.fd)
+        self.assertFalse(report['complete']);self.assertEqual(0,report['spam_score'])
+        self.assertEqual(['spam','yara','yara'],visited)
 
     def test_unsealed_input_is_never_submitted(self):
         fd = os.memfd_create('unsealed-mail')
