@@ -976,3 +976,41 @@ occurred. Full installed Apply/Restore/SMTP/native UI acceptance remains require
 along with URI-dependent meta reconciliation, decision contribution presentation,
 per-list passive mail health, bounded applied-record preflight and lifecycle/fresh
 installation defaults/recovery/install/update/uninstall. Goal remains active.
+
+## Applied storage preflight and frozen decision display — 2026-11-30
+
+Preparation and Apply now check the complete frozen policy/engine plans against
+the 64 KiB applied-record limit, reserving the entire permitted 32 KiB runtime
+proof and timestamp overhead. Oversized but otherwise valid plans are refused
+before owned-file changes, access queries, scanner restarts or runtime observation.
+The runtime publisher repeats this check. Existing limits were not increased.
+A draft changed during source preparation also invalidates the prepared review.
+
+Show decision now presents the frozen RBL group contributions, per-subject/list
+states, skipped-after-match entries, categories and incomplete coverage. DBL
+candidates across hosts are visibly separated from the one message maximum.
+URL host/nameserver IP rules likewise show their frozen candidate weights and
+single maximum. Dependent-rule correction remains separate from the original
+SpamAssassin score. Native evidence uses its effective-score label when shared
+RBL evaluation was performed. Old records without RBL evidence are not rebuilt
+using current settings. The existing following detail row still spans every column.
+
+428 guarded current-source tests passed, zero skips. New boundary tests use valid
+large URI plans to prove refusal before services/files, access calls and probes.
+Actual private Exim ABI/SMTP, real isolated SA discovery/parser and loopback DNS
+proofs remain green, including read-only current-source transition preparation.
+Additional renderer data came from the actual broker/policy functions using real
+loopback DNS and an injected applied-service receipt: positive score 1.5 + 2.7 +
+2.4 = 6.6; provider-error case delivers incomplete with only content score 1.5;
+DBL candidate scores 4/2.5/2.5 contribute 4 once.
+
+A localhost browser harness ran the actual mail.js against these frozen results.
+It verified the positive, provider-error and multi-domain DBL display, hide/show,
+and a four-column detail row spanning all four columns (1260 of 1264 CSS pixels).
+This proves source UI behavior, not installed Hestia theme/service activation.
+PHP/source checks remain green; JavaScript syntax checked. No shared configuration,
+service, package, public provider query or live operation occurred.
+
+Remaining full scope includes URI-dependent meta reconciliation, per-list passive
+mail observations, lifecycle/fresh-default/recovery behavior and installed guarded
+Apply/Restore/SMTP/native UI/install/update/uninstall acceptance. Goal active.

@@ -23,7 +23,7 @@ from .mail_adapter import bounded,sha,trusted
 from .mail_runtime import fingerprint,mode
 from .quarantine import rename_noreplace
 from .rbl_inventory import collect,inspect
-from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays,uri_plans
+from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays,require_capacity,uri_plans
 from .rbl_sa import render,verify
 from .rbl_settings import RblSettings,public
 from .rbl_access import RblAccess
@@ -301,7 +301,8 @@ class RblTransition:
         self.store.snapshot(expected_revision=expected_revision)
         if mode(self.settings)!='active':raise Conflict('Enable mail integration before applying RBL setup')
         if trusted(self.source).st_size>65536:raise EngineError('RBL producer exceeds its limit')
-        with self.store.locked() as directory:prior=self.runtime._read(directory)
+        with self.store.locked() as directory:
+            prior=self.runtime._read(directory);record=self.store._read(directory)
         previous_uri=None
         if prior and prior['state']!='restored':
             if prior['state']!='active' or not self.runtime.status().get('verified') or 'uri' not in prior:
@@ -316,6 +317,9 @@ class RblTransition:
         replay={scope:Replay(raw) for scope,raw in (('native',raw_native),('owned',raw_owned))}
         uri={scope:self.uri_baseline(raw,previous_uri[scope] if previous_uri else None)
              for scope,raw in (('native',raw_native),('owned',raw_owned))}
+        native_policy=NativePolicy.from_inventory(preview).plan
+        require_capacity(record,list(zones),replay={scope:plan.plan for scope,plan in replay.items()},
+            native_policy=native_policy,uri={scope:plan.plan for scope,plan in uri.items()})
         requests={plan.digest:plan.request for plan in replay.values()}
         content=render({**raw_native['dns_query_blocked'],**raw_owned['dns_query_blocked']},
                        revision=expected_revision,plugin=str(self.plugin),replay=list(requests.values()))
@@ -327,10 +331,12 @@ class RblTransition:
         if sha(candidate['native_path'])!=candidate['native_sha256']:raise Conflict('Native source changed during RBL policy validation')
         with self.store.locked() as directory:
             if self.runtime._read(directory)!=prior:raise Conflict('RBL runtime changed during review preparation')
+            if self.store._read(directory)!=record or public(record)['revision']!=expected_revision:
+                raise Conflict('RBL draft changed during review preparation')
         stamp['source']=candidate['native_sha256']
         return dict(revision=expected_revision,zones=list(zones),stamp=stamp,delegation_sha256=hashlib.sha256(content.encode()).hexdigest(),
             replay={scope:plan.plan for scope,plan in replay.items()},uri={scope:plan.plan for scope,plan in uri.items()},
-            native_policy=NativePolicy.from_inventory(preview).plan),content,candidate['content'],inventory
+            native_policy=native_policy),content,candidate['content'],inventory
 
     @staticmethod
     def uri_baseline(raw,previous):
@@ -426,6 +432,7 @@ class RblTransition:
             self.require_migration(plan,_inventory)
             with self.store.locked() as directory:record=self.store._read(directory)
             if record is None or public(record)['revision']!=expected_revision:raise Conflict('RBL settings changed before access verification')
+            require_capacity(record,plan['zones'],replay=plan.get('replay'),native_policy=plan.get('native_policy'),uri=plan.get('uri'))
             RblAccess(self.settings).require(record)
             authorize()
             if value['state']=='active':

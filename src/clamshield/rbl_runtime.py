@@ -21,7 +21,7 @@ from .errors import AccessDenied,ClamShieldError,Conflict,EngineError
 from .rbl_decision import Snapshot
 from .rbl_inventory import exim_lists,identify,inspect
 from .rbl_sa import MARKER,verify
-from .rbl_settings import RblSettings,public,validate_record
+from .rbl_settings import PRIVATE_LIMITS,RblSettings,public,validate_record
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
 from .rbl_native import NativePolicy
@@ -32,6 +32,7 @@ CONFIG=Path('/etc/spamassassin/zz-clamshield-rbl.cf')
 PLUGIN=Path('/etc/spamassassin/clamshield-rbl.pm')
 SOURCE=Path(__file__).resolve().parents[2]/'tools/rbl-subjects.pm'
 FILENAME='rbl-applied.json'
+PROOF_LIMIT=32768
 
 
 def replays(value):
@@ -140,8 +141,24 @@ def receipt(value):
     # Reject unexpected types/oversize data before traversing it or comparing.
     try:encoded=json.dumps(value['proof'],sort_keys=True,allow_nan=False)
     except (ValueError,TypeError,RecursionError):raise EngineError('Invalid applied RBL runtime proof') from None
-    if len(encoded)>32768:raise EngineError('Applied RBL runtime proof exceeds its limit')
+    if len(encoded)>PROOF_LIMIT:raise EngineError('Applied RBL runtime proof exceeds its limit')
     return value
+
+
+def require_capacity(record,zones,*,replay=None,native_policy=None,uri=None):
+    """Reserve the full permitted runtime proof before any transition mutation."""
+    record=validate_record(record);plans=replays(replay);uris=uri_plans(uri)
+    if uris is not None and plans is None:raise EngineError('URL-IP plans require frozen engine evidence plans')
+    value=dict(owner='clamshield',schema=1,state='active',record=record,revision=public(record)['revision'],
+        zones=zones_checked(zones),proof={},applied_at=1)
+    if plans is not None:value['replay']={scope:plan.plan for scope,plan in plans.items()}
+    if native_policy is not None:value['native_policy']=NativePolicy(native_policy).plan
+    if uris is not None:value['uri']={scope:plan.plan for scope,plan in uris.items()}
+    # Canonical storage is ASCII JSON. Allow the entire proof budget plus ample
+    # room for the eventual finite timestamp instead of today's tiny placeholder.
+    size=len(json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode())
+    if size+PROOF_LIMIT+32>PRIVATE_LIMITS[FILENAME]:
+        raise EngineError('Reviewed RBL plans exceed applied storage capacity; reduce the plan before applying')
 
 
 class RblRuntime:
@@ -286,6 +303,7 @@ class RblRuntime:
             record=self.store._read(directory);prior=self._read(directory)
             if record is None or public(record)['revision']!=expected_revision:
                 raise Conflict('RBL draft changed before activation')
+        require_capacity(record,zones,replay=replay,native_policy=native_policy.plan if native_policy else None,uri=uri and {scope:plan.plan for scope,plan in uri.items()})
         deadline=time.monotonic()+60
         RblAccess(self.settings).require(record)
         before=self.bound_capture(expected_revision,zones,deadline=deadline,replay=plans,native_policy=native_policy,uri=uri)

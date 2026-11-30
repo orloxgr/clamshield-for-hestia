@@ -20,6 +20,14 @@ from clamshield.rbl_native import NativePolicy
 from clamshield.rbl_inventory import exim_lists
 
 
+def oversized_uri_plans():
+    from test_rbl_uri_rules import plan
+    row=plan().plan['rules']['URL_SBL'];row['scores']=[1.1234567890123456]*4
+    large=dict(schema=1,aggregation='maximum-per-message',rules={
+        'URL_'+'X'*120+str(index).zfill(4):deepcopy(row) for index in range(64)})
+    return {scope:deepcopy(large) for scope in ('native','owned')}
+
+
 class FixtureRuntime(RblRuntime):
     """External service observations are injected; private storage is real."""
     def __init__(self,settings):
@@ -33,6 +41,14 @@ class FixtureRuntime(RblRuntime):
 
 @unittest.skipUnless(os.geteuid()==0,'Descriptor-relative private RBL state requires root')
 class RuntimeTests(unittest.TestCase):
+    def test_oversized_valid_plans_refuse_before_runtime_observation_or_network_probes(self):
+        empty=Replay(catalog()).plan
+        with self.assertRaisesRegex(EngineError,'storage capacity'):
+            self.runtime.activate(expected_revision=self.saved['revision'],zones=[],
+                replay={scope:empty for scope in ('native','owned')},uri=oversized_uri_plans())
+        self.assertEqual(0,self.runtime.captures);self.assertEqual(0,self.runtime.probes)
+        self.assertFalse((self.root/'rbl-applied.json').exists())
+
     def test_revoked_authorization_after_probes_cannot_publish_an_applied_receipt(self):
         def revoked():raise AccessDenied('Administrator identity changed')
         with self.assertRaises(AccessDenied):self.runtime.activate(expected_revision=self.saved['revision'],zones=[],authorize=revoked)

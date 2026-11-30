@@ -52,7 +52,7 @@
         (nativeReference?'Native fallback observed; final delivery and selected handling are not confirmed by this record.\nRecorded scanner classification: '+decision.classification+'\nNative reference: '+nativeReference+'\n':'')+
         (detail.scan_complete===false||nativeReference?'Check incomplete. This message was not classified as clean.\n':'')+
         (detail.native_fallback_tag_requested?'Native fallback subject tag requested: '+String(detail.native_fallback_tag_requested).replaceAll('-',' ').toUpperCase()+'\n':'')+
-        (detail.transport_note?detail.transport_note+'\n':'')+spamAssassinLabel(detail)+
+        (detail.transport_note?detail.transport_note+'\n':'')+spamAssassinLabel(detail)+rblLabel(detail)+
         (detail.spam_score!=null?'Final policy score: '+detail.spam_score+'\n':'')+
         (!detail.policy_thresholds?'Policy thresholds: not recorded for this decision\n':'')+
         (detail.signature_generation?'Signature generation: '+detail.signature_generation+'\n':'')+
@@ -119,16 +119,57 @@
     const policy=detail.policy_thresholds;
     const policyLabel=policy?'Applied policy thresholds: spam '+policy.spam_threshold+' · high spam '+policy.spam_high_threshold+
       '\nScore per spam signature: '+policy.signature_spam_score+'\n':'';
-    const earlier=(native?'Native SpamAssassin before ClamShield: '+native.score+
+    const earlier=(native?(native.rbl?'Native SpamAssassin effective score: ':'Native SpamAssassin before ClamShield: ')+native.score+
       (native.threshold?.required_score!=null?' / '+native.threshold.required_score:'')+'\n':'')+dnsLabel+mimeLabel+policyLabel;
     const sa=detail.spamassassin;if(!sa)return earlier;
-    return earlier+'SpamAssassin: '+sa.score+' / '+sa.required_score+'\nRules: '+
+    return earlier+'SpamAssassin original score: '+sa.score+' / '+sa.required_score+'\n'+
+      (sa.effective_score!==undefined?'SpamAssassin after dependent-rule correction: '+(sa.effective_score??'unavailable')+'\n':'')+'Rules: '+
       (sa.rules?sa.rules.map(rule=>rule.name+': '+(rule.score>0?'+':'')+rule.score+' · '+
         (rule.description?.trim()?rule.description:'Description not recorded for this decision')).join('\n'):(sa.symbols||[]).join(', '))+
       '\nEngine / rules: '+(sa.engine_version||'unrecorded')+' / '+(sa.rules_version||'unrecorded')+
       '\nConfiguration: '+(sa.revision||'unrecorded')+'\n'+
       (sa.dns_observations?.length?'DNS checks (no spam points for access failures):\n'+
         sa.dns_observations.map(item=>item.zone+': '+({blocked:'Query blocked by provider — 0 points',failed:'DNS query failed — 0 points','response-observed':'DNS response observed'}[item.state]||'Unknown')).join('\n')+'\n':'');
+  }
+  function rblLabel(detail) {
+    const source=detail.rbl?detail:detail.native_spamassassin,report=source?.rbl;
+    if(!report)return '';
+    const signed=value=>(value>0?'+':'')+value;
+    const groups={'ip-blocklist':'Connecting IP blocklists','domain-blocklist':'URL/domain DBL','ip-reputation':'Connecting IP reputation'};
+    const states={listed:'Listed','not-listed':'Not listed','skipped-after-match':'Not queried: earlier list matched',
+      blocked:'Provider access error; zero points',failed:'Check failed; zero points',unavailable:'Check unavailable; zero points',
+      unsupported:'Unrecognized reply; zero points'};
+    let text='Shared RBL contribution: '+signed(report.score)+' · '+(report.complete?'coverage complete':'coverage incomplete')+'\n';
+    text+='Decision-time RBL revision: '+report.revision+'\n';
+    for(const group of ['ip-blocklist','domain-blocklist','ip-reputation']){
+      const checks=report.checks.filter(row=>row.group===group);if(!checks.length)continue;
+      const values=checks.map(row=>row.score),points=(group==='ip-reputation'?Math.min:Math.max)(0,...values);
+      text+=groups[group]+': '+signed(points)+(group==='domain-blocklist'?' · greatest contribution once per message':'')+'\n';
+      for(const check of checks){
+        if(check.reason)text+='  '+check.reason+'\n';
+        if(check.subject)text+='  Subject: '+check.subject+'\n';
+        for(const row of check.observations)text+='  '+row.id+': '+(states[row.state]||row.state)+
+          (row.categories.length?' · '+row.categories.join(', '):'')+
+          (row.state==='listed'?' · '+(group==='domain-blocklist'?'candidate ':'')+signed(row.score):'')+
+          (row.reason?' · '+row.reason:'')+'\n';
+      }
+    }
+    if(report.selected['domain-blocklist'].length&&!report.context.domains_complete)text+='Domain discovery incomplete: uninspected domains have no result.\n';
+    const correction=source.spamassassin?.rbl_meta||source.rbl_meta;
+    if(correction){
+      text+='Dependent-rule adjustment: '+signed(correction.adjustment)+' · '+(correction.complete?'verified inputs':'incomplete inputs')+'\n';
+      for(const rule of correction.rules)text+='  '+rule.name+': '+(rule.truth===null?'unknown':rule.truth?'matched':'not matched')+
+        ' · original '+signed(rule.before)+' → effective '+signed(rule.after)+'\n';
+    }
+    const uri=source.rbl_uri;
+    if(uri){
+      text+='URL host/nameserver IP contribution: '+signed(uri.score)+' · maximum once per message · '+(uri.complete?'coverage complete':'coverage incomplete')+'\n';
+      for(const row of uri.rules)text+='  '+row.name+': '+(row.truth===null?'unknown':row.truth?'matched':'not matched')+
+        ' · candidate '+signed(row.score)+(row.reason?' · '+row.reason:'')+'\n';
+      for(const row of uri.observations)if(row.state==='failed')text+='  '+row.kind+' / '+row.subject+': '+row.reason+' · zero points for this failure\n';
+    }
+    if(source.rbl_uri_error)text+='URL host/nameserver IP check incomplete: '+source.rbl_uri_error+'\n';
+    return text;
   }
   function showPolicy(value) {
     current = value; permissions = value.permissions;

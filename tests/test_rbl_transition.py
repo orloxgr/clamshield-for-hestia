@@ -42,6 +42,20 @@ class FixtureTransition(RblTransition):
 
 @unittest.skipUnless(os.geteuid()==0,'Owned transition files require root')
 class TransitionTests(unittest.TestCase):
+    def test_applied_storage_budget_is_checked_before_files_services_and_access_queries(self):
+        from test_rbl_runtime import oversized_uri_plans
+        original=self.controller.plan
+        def huge(revision):
+            plan,content,policy,inventory=original(revision);plan['uri']=oversized_uri_plans()
+            return plan,content,policy,inventory
+        self.controller.plan=huge
+        review=self.prepare()
+        with patch('clamshield.rbl_transition.RblAccess.require') as access:
+            with self.assertRaisesRegex(EngineError,'storage capacity'):self.apply(review)
+            access.assert_not_called()
+        self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists())
+        self.controller.runtime.suspend.assert_not_called()
+
     def test_review_token_is_bound_to_the_preparing_administrator_generation(self):
         reviewer=dict(actor='admin',identity='original-generation')
         review=self.controller.prepare(expected_revision=self.saved['revision'],reviewer=reviewer)
