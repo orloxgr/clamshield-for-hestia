@@ -1,8 +1,8 @@
 # RBL implementation and review record
 
-## Current state: core only, not installed mail integration
+## Current state: core and native transition hooks; activation incomplete
 
-On 2026-11-30 the implementation adds unconnected core components:
+On 2026-11-30 the implementation adds core components and native transition hooks:
 
 - `rbl_catalog.py`: the reviewed fixed list identities, exact query formats and
   conservative provider-specific reply interpretation, including all answer records.
@@ -25,13 +25,14 @@ On 2026-11-30 the implementation adds unconnected core components:
   changes even on key-only saves, so a stale form cannot erase another update.
   Public results expose credential presence only and always identify a draft.
 
-These modules are not yet imported by the broker, installed settings or native
-startup. Updating to this intermediate commit does not activate the new RBL chain.
+The RBL evaluator and private settings store are not yet wired into runtime
+activation or the settings UI. Updating to this intermediate commit does not activate the new RBL chain.
 Do not describe it as installed first-match protection. No production SMTP result,
 provider access entitlement or real-key acceptance has been established by these tests.
 
-`tests/test_rbl.py` and `tests/test_rbl_settings.py` have 36 focused tests,
-including actual loopback UDP/TCP DNS transactions and Linux root-private storage. The current sources also pass in a temporary guarded Ubuntu lab
+`tests/test_rbl.py`, `tests/test_rbl_settings.py` and `tests/test_rbl_sa.py`
+cover core DNS, draft storage and owned SpamAssassin restrictions. The current
+111-test native integration subset also passes in a temporary guarded Ubuntu lab
 workspace on Python 3.14.4. Tested cases include actual absence of later queries
 after a positive, advancement after NXDOMAIN/SERVFAIL/timeout, one contribution
 from a multi-category reply, rejected unknown/admin/error responses, wrong question
@@ -90,8 +91,59 @@ The user approved the following concrete choices:
   access validated. Key modes cannot activate without authorized configured keys.
 
 These decisions authorize implementation; they are not evidence of activation.
-Priority is visible and deterministic, but no concrete initial multi-list order
-has yet been approved. First-match intentionally stops before potentially stronger
-later hits, so priority settings must explain that tradeoff.
+The user also approved the initial IP-blocklist order: PSBL -> SpamRATS Spam ->
+Spamhaus ZEN -> Mailspike BL -> SpamCop -> SpamRATS Dyna -> SpamRATS NoPtr. Only
+enabled entries participate. Administrators can later reorder within the group.
+First-match intentionally stops before potentially stronger later hits, so priority
+settings must explain that tradeoff.
 
 RBL connection research and usage constraints remain in `RBL-PROVIDERS.md`.
+
+
+## Native delegation transport and packet evidence — 2026-11-30
+
+`native_acl.render()` and `native_acl_runtime.prepare()` now accept an explicit
+reviewed list of delegated native zones and a revision. Their default path remains
+the legacy derivation. The owned local-recipient ACL excludes those exact entries,
+including entries with native reply filters, from its normal, unknown and error
+observations. Unrelated native entries and remote-recipient policy remain intact.
+The renderer never edits `/etc/exim4/dnsbl.conf` or native source templates.
+
+The C adapter stays on CSMAIL06 without an ACL delegation revision. With an
+explicit revision it uses CSMAIL07 and sends that bounded native field over the
+authenticated sealed-FD bridge. Old versions remain readable. The broker currently
+preserves native delivery as an incomplete check for a delegation revision because
+the activation-snapshot controller is not implemented yet; it cannot silently call
+this partially installed state clean. This temporary gate must be replaced by the
+verified immutable snapshot/evaluation path before activation is exposed.
+
+`rbl_sa.py` renders owned deny directives for managed zones and any tighter
+existing restrictions. It never clears unrelated policy or rewrites rule scores.
+Its verifier requires the final effective parsed map, detecting missing base denies
+and later more-specific allows. The returned configuration can contain private
+query labels; it is not public UI/audit output. This component is not installed
+into either daemon yet.
+
+The private guarded-lab `lab_rbl_native.py` harness staged exact hashed current
+sources in temporary storage and passed 111 tests without skips on Python3.14.4.
+It compiled the adapter with the pinned cached APT Exim headers and strict compiler
+flags, parsed a derived configuration with the installed Exim, and evaluated the
+actual Exim filter expression. Two real Exim private-queue submissions reached an
+authenticated fixture bridge: legacy and delegated revisions; a forged RFC822
+revision header never supplied the native revision. No real mailbox was involved.
+
+A separate unprivileged isolated SpamAssassin instance used a loopback DNS fixture.
+Its baseline actually queried PSBL, an independent control list and a DBL URI rule,
+scoring 6.7. With the owned delegation directives it sent only the independent
+control query and scored 1.5, despite a pre-existing more-specific PSBL allow.
+The first URI fixture lacked a registry boundary and did not issue the URI query;
+adding the fixture's explicit TLD made the positive URI control meaningful. This
+is packet evidence for DNSEval/URIDNSBL directives, not proof that the installed
+native and ClamShield daemons have both adopted them. No service was restarted,
+no system configuration was written and no public provider was queried.
+
+Apache documents tightest-match DNS restriction precedence and notes exceptions
+for some DNS consumers: [SpamAssassin configuration reference](https://svn.apache.org/repos/asf/spamassassin/site/full/4.0.x/doc/Mail_SpamAssassin_Conf.html).
+Activation must therefore retain effective configuration/process proofs and real
+installed packet acceptance, rather than assuming a nominal include controls every
+plugin. The remaining requirements above remain active.

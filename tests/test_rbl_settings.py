@@ -27,6 +27,11 @@ class PolicyTests(unittest.TestCase):
         self.assertFalse(any(v['enabled'] for v in value['lists'].values()))
         self.assertEqual(value['lists']['spamrats-spam']['scores']['spam'], 3.2)
 
+    def test_approved_initial_order_is_visible_even_for_disabled_lists(self):
+        value = draft({}, fresh=False)
+        self.assertEqual(value['order']['ip-blocklist'], ['psbl', 'spamrats-spam',
+            'spamhaus-zen', 'mailspike-bl', 'spamcop', 'spamrats-dyna', 'spamrats-noptr'])
+
     def test_missing_installed_score_is_not_guessed(self):
         with self.assertRaises(ClamShieldError):
             draft({}, fresh=True)

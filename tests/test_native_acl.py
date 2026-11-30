@@ -34,6 +34,27 @@ unchanged_router:
 
 
 class NativeAclTests(unittest.TestCase):
+    def test_delegation_only_filters_reviewed_zones_for_local_recipients(self):
+        from clamshield.native_acl import delegated_lists,RAW_DNS_LIST
+        revision='d'*64
+        filtered=delegated_lists(['bl.spamcop.net','zen.spamhaus.org'],revision)
+        result=render(BASE,rbl_zones=['bl.spamcop.net','zen.spamhaus.org'],rbl_revision=revision)
+        self.assertEqual(result.count('dnslists = '+RAW_DNS_LIST+'\n'),1)
+        self.assertIn('domains = !+local_domains\n          hosts = !+whitelist\n          dnslists = '+RAW_DNS_LIST,result)
+        self.assertIn('dnslists = '+filtered+'\n',result)
+        self.assertIn('dnslists = +include_unknown : '+filtered,result)
+        self.assertIn('set acl_m_clamshield_rbl_revision = '+revision,result)
+        self.assertIn('require verify = recipient',result)
+        self.assertIn(r'(?:!=|=|$)',filtered)
+        self.assertNotIn('acl_m_clamshield_rbl_revision',render(BASE))
+
+    def test_delegation_cannot_accept_injection_wildcards_or_unbound_revision(self):
+        for zones,revision in ((['bl.spamcop.net'],None),(['*.spamhaus.org'],'a'*64),
+                (['zone.test\ncondition = yes'],'a'*64),(['${run{bad}}'],'a'*64),
+                (['zone.test'],'a'*63),(['zone.test'],'A'*64),(['zone.test'],True)):
+            with self.subTest(zones=zones),self.assertRaises(EngineError):
+                render(BASE,rbl_zones=zones,rbl_revision=revision)
+
     def fallback_source(self):
         return ('CLAMSHIELD_NATIVE_CONFIG_INCLUDED=1\n'
                 '.include_if_exists /run/clamshield-exim/hook.conf\n'

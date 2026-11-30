@@ -54,6 +54,7 @@ class MailRequest:
     native_mime_blocked: bool = False
     fallback_tags_supported: bool = False
     native_custody_supported: bool = False
+    native_rbl_revision: str = ''
 
     def close(self):
         os.close(self.fd)
@@ -79,7 +80,8 @@ def process_start(pid):
 
 
 def _parse(data, fd):
-    if len(data) < 16 or data[:8] not in (b'CSMAIL01', b'CSMAIL02', b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06'):
+    versions=(b'CSMAIL01', b'CSMAIL02', b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06',b'CSMAIL07')
+    if len(data) < 16 or data[:8] not in versions:
         raise ClamShieldError('Invalid mail bridge protocol')
     count, flags = struct.unpack('!II', data[8:16])
     if not 1 <= count <= 1000 or flags & ~3:
@@ -106,15 +108,18 @@ def _parse(data, fd):
     message_id, sender, remote_ip, authenticated_id, protocol = (
         field(limit) for limit in (128, 1024, 128, 1024, 64))
     native_spam_score = None
-    if data[:8] in (b'CSMAIL02',b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06'):
+    if data[:8] in versions[1:]:
         raw_score = field(32)
         if raw_score:
             if not re.fullmatch(r'-?[0-9]{1,9}',raw_score):
                 raise ClamShieldError('Invalid native SpamAssassin score')
             native_spam_score = int(raw_score) / 10
-    native_dnsbl_zone,native_dnsbl_value=(field(256),field(2048)) if data[:8] in (b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06') else ('','')
-    native_mime=field(1) if data[:8] in (b'CSMAIL04',b'CSMAIL05',b'CSMAIL06') else ''
+    native_dnsbl_zone,native_dnsbl_value=(field(256),field(2048)) if data[:8] in versions[2:] else ('','')
+    native_mime=field(1) if data[:8] in versions[3:] else ''
     if native_mime not in ('','0','1'):raise ClamShieldError('Invalid native MIME policy observation')
+    rbl_revision=field(64) if data[:8]==b'CSMAIL07' else ''
+    if data[:8]==b'CSMAIL07' and not re.fullmatch(r'[a-f0-9]{64}',rbl_revision):
+        raise ClamShieldError('Invalid native RBL delegation revision')
     recipients = tuple(field(1024) for _ in range(count))
     if at != len(data) or not re.fullmatch(r'[A-Za-z0-9-]{1,128}', message_id):
         raise ClamShieldError('Invalid mail bridge envelope framing')
@@ -128,8 +133,8 @@ def _parse(data, fd):
     return MailRequest(message_id, sender, remote_ip, authenticated_id, protocol,
                        recipients, flags, fd, native_spam_score=native_spam_score,
                        native_dnsbl_zone=native_dnsbl_zone,native_dnsbl_value=native_dnsbl_value,native_mime_blocked=native_mime=='1',
-                       fallback_tags_supported=data[:8] in (b'CSMAIL05',b'CSMAIL06'),
-                       native_custody_supported=data[:8]==b'CSMAIL06')
+                       fallback_tags_supported=data[:8] in versions[4:],
+                       native_custody_supported=data[:8] in versions[5:],native_rbl_revision=rbl_revision)
 
 
 def receive(connection, *, expected_uid, expected_binary, timeout=30):

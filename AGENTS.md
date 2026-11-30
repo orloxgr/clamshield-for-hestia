@@ -142,8 +142,10 @@ when the user says that the conversation is discussion only.
 - New installations start with PSBL alone. Other lists start disabled; keyed lists
   require a configured authorized key and access validation. Updates preserve the
   legacy path until explicit Apply new RBL setup; never reset saved choices.
-- Priority remains visible and deterministic; review the concrete initial order
-  before activation. Later stronger matches are intentionally not queried.
+- The approved initial IP-blocklist order is PSBL, SpamRATS Spam, Spamhaus ZEN,
+  Mailspike BL, SpamCop, SpamRATS Dyna, SpamRATS NoPtr. Only enabled lists take
+  part. Allow reordering within the group and show that later stronger matches
+  are intentionally not queried after the first match.
 
 ## Website review, WordPress and action safety
 

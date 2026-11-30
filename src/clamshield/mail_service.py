@@ -96,6 +96,12 @@ class MailBroker:
         self.acceptance=MailAcceptance(settings,store,hestia,native);self.delivery=MailDelivery(settings,store,hestia,native)
 
     def plan(self,request):
+        if getattr(request,'native_rbl_revision',''):
+            # The transport/ACL can bind an explicit delegation revision, but
+            # until the transition controller verifies its immutable snapshot,
+            # no partial installation may issue a clean verdict or extra query.
+            # handle() preserves native delivery with an incomplete check.
+            raise EngineError('RBL delegation requires a verified activation snapshot')
         rows=inventory(self.hestia);original=[resolve(rows,recipient) for recipient in request.recipients]
         # Only authenticated native ACL variables reach this path. Aggregate
         # diagnostics are optional; their storage cannot block delivery.

@@ -1,0 +1,62 @@
+"""Owned SpamAssassin DNS delegation; no vendor file or rule-score mutation.
+
+These directives are a transition component, not an activation command. The
+transition must inventory the effective configuration, bind its revision and
+verify both native and owned daemons. Existing source settings remain intact.
+"""
+import re
+
+from .errors import ClamShieldError, EngineError
+from .rbl_catalog import CATALOG
+
+
+# Native public Spamhaus aliases overlap the selected ZEN/DBL datasets. New
+# provider access uses DQS; old aliases are inventoried during explicit migration.
+ZONES = tuple(sorted({row.zone for row in CATALOG.values()} | {
+    'zen.spamhaus.org', 'sbl.spamhaus.org', 'xbl.spamhaus.org',
+    'pbl.spamhaus.org', 'dbl.spamhaus.org',
+}))
+MARKER = '# Managed by clamshield: RBL queries delegated to the mail broker\n'
+
+
+def _inside(zone):
+    return any(zone == base or zone.endswith('.' + base) for base in ZONES)
+
+
+def checked(restrictions):
+    if not isinstance(restrictions, dict) or len(restrictions) > 2048:
+        raise ClamShieldError('Invalid effective SpamAssassin DNS restrictions')
+    result = {}
+    for zone, flag in restrictions.items():
+        if (not isinstance(zone, str) or len(zone) > 253 or
+                (zone != '*' and any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', p)
+                                    for p in zone.lower().split('.'))) or
+                type(flag) is not int or flag not in (0, 1)):
+            raise ClamShieldError('Invalid effective SpamAssassin DNS restrictions')
+        lowered = zone.lower()
+        if lowered in result:
+            raise ClamShieldError('Ambiguous effective SpamAssassin DNS restrictions')
+        result[lowered] = flag
+    return result
+
+
+def render(restrictions):
+    """Override also tighter existing allows, without clearing unrelated policy.
+
+    More-specific matches win in SpamAssassin. Denying only parent zones could
+    leave a keyed endpoint or a per-query allow active. Input is parsed effective
+    native configuration, not a browser-provided restriction map. Returned text
+    may contain private query labels and must never be exposed as UI/audit data.
+    """
+    current = checked(restrictions)
+    zones = set(ZONES) | {zone for zone in current if _inside(zone)}
+    return MARKER + ''.join('dns_query_restriction deny ' + zone + '\n' for zone in sorted(zones))
+
+
+def verify(restrictions):
+    """Require the final parser result, including later includes/admin changes."""
+    current = checked(restrictions)
+    if any(current.get(zone) != 1 for zone in ZONES) or any(
+            flag != 1 for zone, flag in current.items() if _inside(zone)):
+        raise EngineError('Managed RBL DNS queries remain enabled in SpamAssassin')
+    return True

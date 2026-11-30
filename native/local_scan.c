@@ -173,6 +173,11 @@ int local_scan(int body, uschar **return_text)
   const uschar *native_dnsbl_zone = expand_string(US"$acl_m_clamshield_dnsbl_zone");
   const uschar *native_dnsbl_value = expand_string(US"$acl_m_clamshield_dnsbl_value");
   const uschar *native_mime_blocked = expand_string(US"$acl_m_clamshield_mime_blocked");
+  const uschar *rbl_revision = expand_string(US"$acl_m_clamshield_rbl_revision");
+  int rbl_delegated = rbl_revision && *rbl_revision;
+  /* Legacy ACLs keep exactly protocol 06. Delegation is a native ACL fact,
+   * never an RFC822 header or sender-supplied assertion. */
+  if (rbl_delegated) memcpy(request, "CSMAIL07", 8);
   if (!authenticated ||
       append_string(request, &used, message_id, 128) ||
       append_string(request, &used, sender_address, 1024) ||
@@ -183,6 +188,7 @@ int local_scan(int body, uschar **return_text)
       append_string(request, &used, native_dnsbl_zone, 256) ||
       append_string(request, &used, native_dnsbl_value, 2048) ||
       append_string(request, &used, native_mime_blocked, 1)) goto done;
+  if (rbl_delegated && append_string(request, &used, rbl_revision, 64)) goto done;
   for (int i = 0; i < recipients_count; ++i)
     if (append_string(request, &used, recipients_list[i].address, 1024)) goto done;
   out = message_snapshot(body);

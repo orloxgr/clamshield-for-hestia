@@ -22,6 +22,29 @@ ERROR_ZONE=r'^(?:(?:zen|sbl|xbl|pbl)\.spamhaus\.org|[a-z0-9-]+\.(?:zen|sbl|xbl|p
 # Equality matching is required: bit masks can also match non-loopback replies.
 ERROR_CODES=tuple('127.255.255.'+str(n) for n in range(256))
 ERROR_LISTS='${map{${filter{${readfile {/etc/exim4/dnsbl.conf}{:}}}{match{$item}{\\N'+ERROR_ZONE+'\\N}}}}{${sg{$item}{\\N!=.*\\N}{}}='+','.join(ERROR_CODES)+'}}'
+RAW_DNS_LIST='${readfile {/etc/exim4/dnsbl.conf}{:}}'
+
+
+def delegated_lists(zones,revision):
+    """Exact reviewed native zones, never browser DNS expressions or wildcards.
+
+    Callers inventory and approve the zones before passing them. Entries with
+    native return-code filters are excluded as a whole; unrelated entries and
+    list options remain native. No source file is changed by this expression.
+    """
+    if (not isinstance(zones,(tuple,list)) or len(zones)>128 or
+            any(not isinstance(zone,str) or len(zone)>253 or '.' not in zone or
+                any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',label)
+                    for label in zone.split('.')) for zone in zones)):
+        raise EngineError('Invalid delegated native DNS zones')
+    if revision is None:
+        if zones:raise EngineError('Native RBL delegation requires its revision')
+        return RAW_DNS_LIST
+    if not isinstance(revision,str) or not re.fullmatch(r'[a-f0-9]{64}',revision):
+        raise EngineError('Invalid native RBL delegation revision')
+    if not zones:return RAW_DNS_LIST
+    pattern=r'^(?i:'+ '|'.join(re.escape(zone) for zone in sorted(set(zones))) +r')(?:!=|=|$)'
+    return '${filter{'+RAW_DNS_LIST+'}{!match{$item}{\\N'+pattern+'\\N}}}'
 
 
 def _fallback_subjects(source):
@@ -86,13 +109,14 @@ def _block(text,section,message):
     return start+value.start(),start+value.end(),lines
 
 
-def render(source):
+def render(source,*,rbl_zones=(),rbl_revision=None):
     if not isinstance(source,str) or len(source.encode())>8*1024**2 or '\0' in source or '\r' in source:
         raise EngineError('Native configuration text is invalid')
     if 'acl_m_clamshield_' in source or 'clamshield_fallback_' in source or 'clamshield_local_custody' in source or MARKER in source:raise Conflict('Native ACL observations are already present')
     for option,name in (('acl_smtp_mail','acl_check_mail'),('acl_smtp_rcpt','acl_check_rcpt'),('acl_smtp_mime','acl_check_mime')):
         values=re.findall(r'^'+option+r'[ \t]*=[ \t]*([^\n]+)',source,re.M)
         if len(values)!=1 or values[0].strip()!=name:raise EngineError('Native ACL binding is unsupported: '+option)
+    local_lists=delegated_lists(rbl_zones,rbl_revision)
     ds,de,dns=_block(source,'acl_check_rcpt',DNS_MESSAGE)
     ms,me,mime=_block(source,'acl_check_mime',MIME_MESSAGE)
     if (len(dns)!=3 or not re.fullmatch(r'\s*hosts\s*=\s*!\+whitelist\s*',dns[1]) or
@@ -100,8 +124,10 @@ def render(source):
         raise EngineError('Native IP-list policy differs from the supported layout')
     if len(mime)!=2 or not re.fullmatch(r'\s*condition\s*=\s*\$\{if match .*',mime[1]):
         raise EngineError('Native extension policy differs from the supported layout')
+    local_dns='          dnslists = '+local_lists
+    local_errors=ERROR_LISTS.replace(RAW_DNS_LIST,local_lists)
     dns_text=('  warn    domains = +local_domains\n'
-              '          log_message = ClamShield native IP-list policy observed\n'+dns[1]+'\n'+dns[2]+'\n'
+              '          log_message = ClamShield native IP-list policy observed\n'+dns[1]+'\n'+local_dns+'\n'
               '          set acl_m_clamshield_dnsbl_zone = $dnslist_domain\n'
               '          set acl_m_clamshield_dnsbl_value = $dnslist_value\n\n'+dns[0]+'\n'
               '          domains = !+local_domains\n'+dns[1]+'\n'+dns[2]+'\n\n'
@@ -110,7 +136,7 @@ def render(source):
               # do not change any native IP filters or recipient decisions.
               '  warn    domains = +local_domains\n'+dns[1]+'\n'
               '          condition = ${if eq{$acl_m_clamshield_dnsbl_zone}{}{yes}{no}}\n'
-              '          dnslists = +include_unknown : ${readfile {/etc/exim4/dnsbl.conf}{:}}\n'
+              '          dnslists = +include_unknown : '+local_lists+'\n'
               '          condition = ${if eq{$dnslist_value}{}{yes}{no}}\n'
               '          set acl_m_clamshield_dnsbl_zone = $dnslist_domain\n'
               '          set acl_m_clamshield_dnsbl_value = lookup-failed\n'
@@ -121,7 +147,7 @@ def render(source):
               # never replace a genuine native listing already captured.
               '  warn    domains = +local_domains\n'+dns[1]+'\n'
               '          condition = ${if eq{$acl_m_clamshield_dnsbl_zone}{}{yes}{no}}\n'
-              '          dnslists = '+ERROR_LISTS+'\n'
+              '          dnslists = '+local_errors+'\n'
               '          set acl_m_clamshield_dnsbl_zone = $dnslist_domain\n'
               '          set acl_m_clamshield_dnsbl_value = $dnslist_value\n'
               '          log_message = ClamShield native IP-list provider access unavailable\n')
@@ -135,6 +161,8 @@ def render(source):
            '          set acl_m_clamshield_mime_blocked = 0\n'
            '          set acl_m_clamshield_local_custody_ready = 0\n'
            '          set acl_m_clamshield_fallback_ready = 0\n\n')
+    if rbl_revision is not None:
+        reset=reset.rstrip('\n')+'\n          set acl_m_clamshield_rbl_revision = '+rbl_revision+'\n\n'
     return MARKER+_fallback_subjects(result[:at]+reset+result[at:])
 
 

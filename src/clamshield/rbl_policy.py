@@ -15,6 +15,10 @@ CATEGORIES = {
 }
 GROUPS = {group: [row.id for row in CATALOG.values() if row.group == group]
           for group in sorted({row.group for row in CATALOG.values()})}
+# User-approved initial order; only enabled entries participate. Runtime/UI may
+# reorder within this group, never move entries across independent groups.
+GROUPS['ip-blocklist'] = ['psbl', 'spamrats-spam', 'spamhaus-zen', 'mailspike-bl',
+                          'spamcop', 'spamrats-dyna', 'spamrats-noptr']
 KEY_PROVIDERS = frozenset(row.provider for row in CATALOG.values() if row.keyed)
 
 

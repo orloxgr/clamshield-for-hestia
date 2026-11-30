@@ -18,15 +18,17 @@ def envelope(**overrides):
             'recipients': ['first@example.test', 'second@example.test']}
     data.update(overrides)
     fields = [data[k] for k in ('message_id', 'sender', 'remote_ip', 'authenticated_id', 'protocol')]
-    local=data.get('native_custody_supported') is True
+    rbl='native_rbl_revision' in data
+    local=data.get('native_custody_supported') is True or rbl
     tagged=data.get('fallback_tags_supported') is True or local
     mime='native_mime_blocked' in data or tagged
     dnsbl='native_dnsbl_zone' in data or 'native_dnsbl_value' in data or mime
     if 'native_spam_score' in data or dnsbl:fields.append(data.get('native_spam_score',''))
     if dnsbl:fields.extend([data.get('native_dnsbl_zone',''),data.get('native_dnsbl_value','')])
     if mime:fields.append(data.get('native_mime_blocked',''))
+    if rbl:fields.append(data['native_rbl_revision'])
     fields.extend(data['recipients'])
-    result = (b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
+    result = (b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
     for field in fields:
         value = field.encode()
         result += struct.pack('!I', len(value)) + value
@@ -35,6 +37,20 @@ def envelope(**overrides):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux sealed descriptors and native credentials')
 class MailBridgeTests(unittest.TestCase):
+    def test_rbl_revision_is_a_bounded_native_capability_and_older_packets_stay_legacy(self):
+        self.send(envelope(native_rbl_revision='d'*64));request=self.get()
+        try:
+            self.assertEqual(request.native_rbl_revision,'d'*64)
+            self.assertTrue(request.fallback_tags_supported)
+            self.assertTrue(request.native_custody_supported)
+        finally:request.close()
+        for raw in ('','a'*63,'a'*65,'A'*64,'x'*64,'\n'+'a'*63):
+            self.send(envelope(native_rbl_revision=raw))
+            with self.subTest(raw=raw[:5]),self.assertRaises(ClamShieldError):self.get()
+        self.send(envelope(native_custody_supported=True));request=self.get()
+        try:self.assertEqual(request.native_rbl_revision,'')
+        finally:request.close()
+
     def test_fallback_marks_require_the_new_native_protocol_capability(self):
         for capability in (False,True):
             self.send(envelope(fallback_tags_supported=capability));request=self.get()

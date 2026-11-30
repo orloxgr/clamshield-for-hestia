@@ -70,7 +70,7 @@ def clear_policy():
     POLICY.unlink()
 
 
-def prepare():
+def prepare(*,rbl_zones=(),rbl_revision=None):
     verify_selector();trusted(RUNTIME,directory=True)
     native=SOURCE if SOURCE.exists() or SOURCE.is_symlink() else BASE
     trusted(native)
@@ -82,7 +82,8 @@ def prepare():
     if source.count(include)!=1:raise EngineError('Generated native configuration has no unique owned hook')
     # Publish policy and the verified adapter binding in one atomic file. A
     # timed-out helper cannot leave delegated ACLs with no local_scan adapter.
-    content=render(source.replace(include,'local_scan_path = /opt/clamshield-mail/local_scan.so\n'))
+    content=render(source.replace(include,'local_scan_path = /opt/clamshield-mail/local_scan.so\n'),
+                   rbl_zones=rbl_zones,rbl_revision=rbl_revision)
     # Never expose an unparsed candidate to ordinary Exim processes.
     with tempfile.TemporaryDirectory(prefix='.policy-check-',dir=RUNTIME) as folder:
         candidate=Path(folder)/'candidate.conf';write(candidate,content,0o600)

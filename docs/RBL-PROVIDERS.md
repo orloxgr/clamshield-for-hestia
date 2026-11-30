@@ -22,8 +22,8 @@ Use the more specific current terms if marketing text or old instructions confli
 The compact core is SpamRATS, Spamhaus ZEN/DBL and DNSWL. Public alternatives
 below are optional, not an instruction to enable all providers. The user approved
 PSBL-only fresh-install defaults, preserved installed category scores and SpamRATS
-Spam +2. Initial multi-list priority still needs review; runtime activation and
-installed acceptance remain outstanding. See `RBL-IMPLEMENTATION.md`.
+Spam +2, and the initial IP-list priority recorded in `RBL-IMPLEMENTATION.md`.
+Runtime activation and installed acceptance remain outstanding.
 
 | Provider/list | Exact mode/endpoint | Required input | Limits and scope |
 | --- | --- | --- | --- |

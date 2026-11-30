@@ -70,13 +70,14 @@ class MailBrokerTests(unittest.TestCase):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,malware_action='quarantine'))
         self.policies.save(self.native.authorize('admin','bob'),'bob.test','',dict(enabled=True,malware_action='reject'))
 
-    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False):
+    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False,rbl_revision=None):
         broker=broker or self.broker();client,server=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         native_fields={} if native_score is None else dict(native_spam_score=native_score)
         if native_dnsbl is not None:native_fields.update(native_dnsbl_zone=native_dnsbl[0],native_dnsbl_value=native_dnsbl[1])
         if native_mime is not None:native_fields['native_mime_blocked']=native_mime
         if tags_supported:native_fields['fallback_tags_supported']=True
         if custody_supported:native_fields['native_custody_supported']=True
+        if rbl_revision is not None:native_fields['native_rbl_revision']=rbl_revision
         packet=bridge.envelope(message_id=self.request.message_id,sender=self.request.sender,
                                recipients=list(self.request.recipients),protocol=protocol,flags=self.request.flags,
                                remote_ip=self.request.remote_ip,authenticated_id=self.request.authenticated_id,**native_fields)
@@ -96,6 +97,16 @@ class MailBrokerTests(unittest.TestCase):
     def test_unmanaged_messages_remain_native_without_engine_or_custody_work(self):
         self.assertEqual((0,'unmanaged'),self.exchange());self.assertEqual(0,self.scans)
         with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
+
+    def test_unactivated_rbl_delegation_preserves_native_delivery_without_a_clean_verdict(self):
+        self.enable()
+        self.assertEqual((5,'error'),self.exchange(rbl_revision='d'*64))
+        self.assertEqual(self.scans,0)
+        with self.store.connection() as db:
+            self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
+        for context in (self.alice,self.bob):
+            self.assertFalse(any(row['classification']=='clean'
+                                 for row in self.policies.decisions(context)['decisions']))
 
     def test_clean_local_bounce_is_scanned_but_not_blackholed_or_reinjected(self):
         self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')
