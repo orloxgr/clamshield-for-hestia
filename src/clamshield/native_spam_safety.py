@@ -83,9 +83,10 @@ class NativeSpamSafety:
                 raise EngineError('Native safety file identity is invalid')
         return value
 
-    def service(self):
+    def service(self,*,deadline=None):
+        from .mail_scanners import _remaining
         for unit in ('spamd.service','spamassassin.service'):
-            result=subprocess.run(['/usr/bin/systemctl','show',unit,'--property=ActiveState,MainPID,ControlGroup,LoadState,Job'],capture_output=True,text=True,timeout=3)
+            result=subprocess.run(['/usr/bin/systemctl','show',unit,'--property=ActiveState,MainPID,ControlGroup,LoadState,Job'],capture_output=True,text=True,timeout=min(3,_remaining(deadline)) if deadline is not None else 3)
             if len(result.stdout)>4096:raise EngineError('Native SpamAssassin state is unavailable')
             value=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
             if result.returncode and value.get('LoadState')!='not-found':raise EngineError('Native SpamAssassin state is unavailable')
@@ -107,17 +108,22 @@ class NativeSpamSafety:
         if not isinstance(value,dict) or not isinstance(value.get('rules'),list) or len(value['rules'])>12000:raise EngineError('Native SpamAssassin catalog is invalid')
         return value
 
-    def configuration_stamp(self):
+    def configuration_stamp(self,*,deadline=None):
+        from .mail_scanners import _remaining
         paths=set()
         for root in (Path('/etc/spamassassin'),Path('/usr/share/spamassassin'),Path('/var/lib/spamassassin')):
             if not root.exists():continue
             for pattern in ('*.cf','*.pre'):
-                paths.update(path for path in root.rglob(pattern) if path.is_file())
+                for path in root.rglob(pattern):
+                    if deadline is not None:_remaining(deadline)
+                    if path.is_file():paths.add(path)
+                    if len(paths)>12000:raise EngineError('Native rules inventory exceeds its limit')
         prefs=Path(pwd.getpwnam('debian-spamd').pw_dir)/'.spamassassin/user_prefs'
         if prefs.exists() or prefs.is_symlink():paths.add(prefs)
         if len(paths)>12000:raise EngineError('Native rules inventory exceeds its limit')
         values={}
         for path in sorted(paths):
+            if deadline is not None:_remaining(deadline)
             if path.is_symlink():raise EngineError('Native rules symlink needs review')
             info=path.lstat()
             if not path.is_file() or info.st_nlink!=1 or info.st_mode&0o022:raise EngineError('Native rules file is untrusted')

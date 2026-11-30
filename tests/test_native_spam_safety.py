@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import Mock,patch
 
@@ -138,6 +139,17 @@ class NativeSpamSafetyTests(unittest.TestCase):
         response=subprocess.CompletedProcess([],0,'ActiveState=active\nMainPID=100\nControlGroup=/system.slice/spamd.service\nLoadState=loaded\nJob=123\n','')
         with patch('clamshield.native_spam_safety.subprocess.run',return_value=response):
             with self.assertRaises(EngineError):manager.service()
+
+    def test_service_observation_cannot_outwait_smtp_remaining_budget(self):
+        manager=NativeSpamSafety(self.settings)
+        response=subprocess.CompletedProcess([],0,'ActiveState=inactive\nLoadState=loaded\nJob=0\n','')
+        with patch('clamshield.native_spam_safety.subprocess.run',return_value=response) as run:
+            self.assertEqual({'active':False},manager.service(deadline=time.monotonic()+.1))
+            self.assertEqual(2,run.call_count)
+            for call in run.call_args_list:self.assertTrue(0<call.kwargs['timeout']<=.1)
+            run.reset_mock()
+            with self.assertRaises(EngineError):manager.service(deadline=time.monotonic()-1)
+            run.assert_not_called()
 
 
 @unittest.skipUnless(Path('/usr/bin/spamassassin').is_file(),'Actual Ubuntu SpamAssassin')

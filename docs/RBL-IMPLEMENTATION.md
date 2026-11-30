@@ -1,6 +1,6 @@
 # RBL implementation and review record
 
-## Current state: core and native transition hooks; activation incomplete
+## Current state: core, transition controller and broker; activation incomplete
 
 On 2026-11-30 the implementation adds core components and native transition hooks:
 
@@ -25,8 +25,10 @@ On 2026-11-30 the implementation adds core components and native transition hook
   changes even on key-only saves, so a stale form cannot erase another update.
   Public results expose credential presence only and always identify a draft.
 
-The RBL evaluator and private settings store are not yet wired into runtime
-activation or the settings UI. Updating to this intermediate commit does not activate the new RBL chain.
+The RBL evaluator now has an internal transition controller, applied-runtime
+reader and per-message broker integration, described in the dated records below.
+Root application actions, access/eligibility gates, settings UI and lifecycle
+integration remain unfinished. Updating this intermediate commit does not activate the new RBL chain.
 Do not describe it as installed first-match protection. No production SMTP result,
 provider access entitlement or real-key acceptance has been established by these tests.
 
@@ -39,7 +41,7 @@ from a multi-category reply, rejected unknown/admin/error responses, wrong quest
 or transaction, CNAME ownership, deadline/query limits, missing keys/scores and
 independent domain/reputation groups. These are core tests, not full SMTP acceptance.
 
-## Required integration, not yet implemented
+## Integration requirements and remaining acceptance
 
 The existing owned `native_acl.render()` runs the native configured DNSBL condition
 for local-recipient observations before the broker. SpamAssassin also has native
@@ -57,7 +59,7 @@ Remaining work includes:
 
 1. Wire the validated private settings store into root-authorized administrator
    actions, with immutable activation snapshots and separate applied state. The
-   store has no browser endpoint or runtime reader yet. Keep secrets out of
+   store has a verified runtime reader but no browser endpoint yet. Keep secrets out of
    maintenance payloads, audit snapshots and account-facing decision details.
 2. A complete migration preview for the current native lists, installed rule
    weights/restrictions and existing settings; activation/rollback-of-transition
@@ -67,9 +69,10 @@ Remaining work includes:
    official links, enabled/requested/applied/access states, priority, safe Test
    access and visible queued/applied save results. Remove duplicate editable
    controls elsewhere while preserving general SpamAssassin settings.
-4. Shared native Exim/SpamAssassin integration, real connecting-peer binding,
-   domain/URL subject discovery, independent malware coverage and an immutable
-   per-decision policy/data/version/score explanation. Skipped/failed is not negative.
+4. Complete installed integration and acceptance of the implemented native
+   delegation, peer/URI binding, malware coverage and frozen decision snapshot.
+   Reconcile filtered native hard rejections and dependent composite rules in the
+   migration preview; no automatic activation may bypass those unresolved cases.
 5. Bounded access-test/health persistence through the same resolver as mail
    evaluation, exact documented controls and native error-code handling. A
    negative-only test must not claim verified provider authorization.
@@ -407,5 +410,62 @@ This proves source-aware preparation, not installed Apply/Restore acceptance.
 Still required: root actions/UI, access/health and eligibility gates, unresolved
 migration cases/key adoption, controller/broker and startup/update/removal wiring,
 uncertain-action recovery flow and positive installed dual-daemon/SMTP/UI/lifecycle
-acceptance. The complete goal remains active; the temporary broker fallback stays
-until those bindings are ready and proved.
+acceptance. This dated milestone predates the broker binding described below;
+the complete goal remains active.
+
+## Per-message broker binding — 2026-11-30
+
+`rbl_mail.MessageRbl` replaces the temporary unconditional delegation gate.
+The broker performs independent scanning before the additional RBL verification
+and query stage, then evaluates one immutable RBL snapshot for the envelope before
+applying each recipient's current policy. It does not query once per recipient.
+Account/recipient identity rechecks and the existing durable custody path remain.
+The content score and RBL contribution stay separate in recorded evidence. The
+recipient score includes the RBL contribution once; DBL retains its maximum
+single message contribution across distinct discovered domains.
+
+The new CSMAIL08 adapter field carries only a unique terminal producer JSON record
+from Exim's actual `$spam_report` variable. An early native score therefore stays
+bound to that same native scan; a later rescan cannot retroactively authorize an
+old score. RFC822 headers are not a source of this proof. CSMAIL01–07 remain
+readable, but an older/unbound request during delegation receives an incomplete
+check rather than reusing its potentially duplicated RBL score. The native
+[spam ACL report](https://www.exim.org/exim-html-current/doc/html/spec_html/ch-content_scanning_at_acl_time.html)
+is obtained through Exim's supported variables and local-scan API.
+
+Every spam report used must prove the applied revision, producer and actual DNS
+delegation. Missing/changed runtime or subject proof discards unbound spam scores
+while retaining confirmed AV/YARA detections and the chosen malware action. A
+resolver failure after valid proof keeps the verified content score, adds no RBL
+points and marks coverage incomplete. Partial provider replies retain the actual
+bounded decision report. No failure is presented as clean. Earlier native subject
+evidence can still supply domains if the owned content scan subsequently fails.
+
+SMTP reads of the draft/applied/transition lock are nonblocking. A busy lock
+continues scanning and incomplete native delivery without waiting for Apply/Save.
+RBL work has a three-second stage limit inside the shared message deadline, with
+time reserved for durable decisions. Native service/configuration observations
+respect that deadline. BSMTP is classified as local submission rather than an
+authenticated external peer; neither queries inbound IP lists.
+
+The guarded subset passes 303 tests, zero skips, on Ubuntu Python 3.14.4. New
+broker cases prove one actual loopback DNS request shared by two recipients,
+single scoring, retained malware through missing/busy/partial runtime, old early
+scores, no clean verdict and no invented custody on unavailable checks. Positive
+runtime observations in these broker tests are injected; installed activation is
+still unproved. Runtime/file/transition tests remain separate.
+
+The strict current C build also runs through actual installed Exim against private
+queues and a temporary loopback spamd fixture. Five transport cases prove legacy
+compatibility, missing metadata, a real early native score/report, duplicate
+producer records and a trailing nonblank footer. Only the valid terminal record
+is transferred; sender-inserted proof headers have no effect. Each early native
+test performs one REPORT call. Existing real SA packet/MIME and DBL maximum tests
+still pass. No installed configuration, shared service, real mailbox, public DNS,
+provider key or live server was changed or used.
+
+Still required: authorized root actions and Settings/RBLs UI, meaningful provider
+access/health and eligibility gates, unresolved native-filter/composite migration
+and key adoption, startup/update/removal wiring, uncertain-action recovery UI and
+positive installed Apply/Restore/SMTP/UI/lifecycle acceptance. Activation remains
+unexposed until these requirements are implemented and proved.

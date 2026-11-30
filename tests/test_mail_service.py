@@ -63,6 +63,8 @@ class MailBrokerTests(unittest.TestCase):
                 return dict(parent.report,sha256=digest_snapshot(fd))
         self.factory=Scanner
         self.transport=Mock();self.transport.checkpoint.return_value={'device':1,'inode':2,'offset':0}
+        gate=patch('clamshield.rbl_mail.RblRuntime.required',return_value=False)
+        gate.start();self.addCleanup(gate.stop)
 
     def broker(self):return MailBroker(self.settings,self.store,self.native,self.factory,native=self.transport)
 
@@ -70,7 +72,7 @@ class MailBrokerTests(unittest.TestCase):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,malware_action='quarantine'))
         self.policies.save(self.native.authorize('admin','bob'),'bob.test','',dict(enabled=True,malware_action='reject'))
 
-    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False,rbl_revision=None):
+    def exchange(self,broker=None,protocol='esmtp',native_score=None,native_dnsbl=None,native_mime=None,tags_supported=False,custody_supported=False,rbl_revision=None,rbl_subjects=None):
         broker=broker or self.broker();client,server=socket.socketpair(socket.AF_UNIX,socket.SOCK_SEQPACKET)
         native_fields={} if native_score is None else dict(native_spam_score=native_score)
         if native_dnsbl is not None:native_fields.update(native_dnsbl_zone=native_dnsbl[0],native_dnsbl_value=native_dnsbl[1])
@@ -78,6 +80,7 @@ class MailBrokerTests(unittest.TestCase):
         if tags_supported:native_fields['fallback_tags_supported']=True
         if custody_supported:native_fields['native_custody_supported']=True
         if rbl_revision is not None:native_fields['native_rbl_revision']=rbl_revision
+        if rbl_subjects is not None:native_fields['native_rbl_subjects']=rbl_subjects
         packet=bridge.envelope(message_id=self.request.message_id,sender=self.request.sender,
                                recipients=list(self.request.recipients),protocol=protocol,flags=self.request.flags,
                                remote_ip=self.request.remote_ip,authenticated_id=self.request.authenticated_id,**native_fields)
@@ -100,8 +103,8 @@ class MailBrokerTests(unittest.TestCase):
 
     def test_unactivated_rbl_delegation_preserves_native_delivery_without_a_clean_verdict(self):
         self.enable()
-        self.assertEqual((5,'error'),self.exchange(rbl_revision='d'*64))
-        self.assertEqual(self.scans,0)
+        self.assertEqual((5,'native-fallback'),self.exchange(rbl_revision='d'*64))
+        self.assertEqual(self.scans,1)
         with self.store.connection() as db:
             self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
         for context in (self.alice,self.bob):
@@ -117,6 +120,58 @@ class MailBrokerTests(unittest.TestCase):
             self.assertEqual(('clean','deliver'),(rows[0]['classification'],rows[0]['action']))
             self.assertTrue(rows[0]['detail']['scan_complete'])
         with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
+
+    def test_failed_rbl_binding_does_not_erase_selected_malware_actions(self):
+        self.enable();self.report['detections']=[dict(engine='yara',signature='Inert.Test',category='malware')]
+        self.assertEqual((3,'custody'),self.exchange(rbl_revision='d'*64))
+        self.assertEqual(1,self.scans)
+        for context in (self.alice,self.bob):
+            row=self.policies.decisions(context)['decisions'][0]
+            self.assertEqual('malware',row['classification']);self.assertFalse(row['detail']['scan_complete'])
+            self.assertEqual('runtime-unverified',row['detail']['rbl_error']['reason'])
+
+    def test_old_session_during_partial_activation_scans_malware_and_discards_early_score(self):
+        self.enable();self.report['detections']=[dict(engine='clamav',signature='Inert.Test',category='malware')]
+        with patch('clamshield.rbl_mail.RblRuntime.required',return_value=True):
+            self.assertEqual((3,'custody'),self.exchange(native_score='900'))
+        self.assertEqual(1,self.scans)
+        for context in (self.alice,self.bob):
+            detail=self.policies.decisions(context)['decisions'][0]['detail']
+            self.assertEqual('malware',detail['classification'])
+            self.assertNotIn('native_spamassassin',detail);self.assertIsNone(detail['spam_score'])
+
+    def test_partial_activation_with_no_selected_engines_is_never_reported_clean(self):
+        with patch('clamshield.rbl_mail.RblRuntime.required',return_value=True):
+            self.assertEqual((5,'native-fallback'),self.exchange())
+        self.assertEqual(0,self.scans)
+
+    def test_busy_rbl_state_does_not_skip_independent_scanning_or_hold_mail(self):
+        self.enable();self.report['detections']=[dict(engine='yara',signature='Inert.Test',category='malware')]
+        with patch('clamshield.rbl_mail.RblRuntime.required',side_effect=BlockingIOError()):
+            self.assertEqual((3,'custody'),self.exchange())
+        self.assertEqual(1,self.scans)
+
+    def test_rbl_query_and_scoring_are_shared_across_recipients(self):
+        from clamshield.rbl_runtime import Applied
+        from clamshield.rbl_decision import Snapshot
+        from test_rbl import DnsFixture,reply
+        from test_rbl_decision import policy,REVISION
+        from test_rbl_subjects import evidence
+        self.enable();self.request=replace(self.request,remote_ip='8.8.8.8')
+        # The ordinary content contribution remains separate from the new RBL
+        # contribution; the policies then independently classify the same result.
+        self.report.update(spam_score=3,spam_report=dict(rbl_subjects=evidence(revision=REVISION,domains=[])))
+        applied=Applied(Snapshot(policy('psbl','spamcop'),{},REVISION),'b'*64)
+        with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
+              patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied) as load,
+              patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
+            self.assertEqual((3,'custody'),self.exchange(rbl_revision=REVISION))
+            self.assertEqual(1,len(dns.events));load.assert_called_once()
+        self.assertEqual(1,self.scans)
+        for context in (self.alice,self.bob):
+            row=self.policies.decisions(context)['decisions'][0]
+            self.assertAlmostEqual(5.7,row['detail']['spam_score'])
+            self.assertEqual(2.7,row['detail']['rbl']['score'])
 
     def test_local_message_still_uses_selected_quarantine_or_tag(self):
         self.enable();self.request=replace(self.request,flags=0,sender='',remote_ip='')

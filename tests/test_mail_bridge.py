@@ -18,7 +18,8 @@ def envelope(**overrides):
             'recipients': ['first@example.test', 'second@example.test']}
     data.update(overrides)
     fields = [data[k] for k in ('message_id', 'sender', 'remote_ip', 'authenticated_id', 'protocol')]
-    rbl='native_rbl_revision' in data
+    subjects='native_rbl_subjects' in data
+    rbl='native_rbl_revision' in data or subjects
     local=data.get('native_custody_supported') is True or rbl
     tagged=data.get('fallback_tags_supported') is True or local
     mime='native_mime_blocked' in data or tagged
@@ -27,8 +28,9 @@ def envelope(**overrides):
     if dnsbl:fields.extend([data.get('native_dnsbl_zone',''),data.get('native_dnsbl_value','')])
     if mime:fields.append(data.get('native_mime_blocked',''))
     if rbl:fields.append(data['native_rbl_revision'])
+    if subjects:fields.append(data['native_rbl_subjects'])
     fields.extend(data['recipients'])
-    result = (b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
+    result = (b'CSMAIL08' if subjects else b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
     for field in fields:
         value = field.encode()
         result += struct.pack('!I', len(value)) + value
@@ -37,6 +39,17 @@ def envelope(**overrides):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux sealed descriptors and native credentials')
 class MailBridgeTests(unittest.TestCase):
+    def test_native_report_metadata_has_a_separate_bounded_protocol_field(self):
+        payload='{"schema":1,"note":"native report"}'
+        self.send(envelope(native_rbl_revision='d'*64,native_rbl_subjects=payload));request=self.get()
+        try:
+            self.assertEqual(payload,request.native_rbl_subjects)
+            self.assertEqual('d'*64,request.native_rbl_revision)
+        finally:request.close()
+        for payload in ('x'*8193,'{}\n'):
+            self.send(envelope(native_rbl_revision='d'*64,native_rbl_subjects=payload))
+            with self.assertRaises(ClamShieldError):self.get()
+
     def test_rbl_revision_is_a_bounded_native_capability_and_older_packets_stay_legacy(self):
         self.send(envelope(native_rbl_revision='d'*64));request=self.get()
         try:

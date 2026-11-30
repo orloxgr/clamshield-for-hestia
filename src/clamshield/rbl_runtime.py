@@ -122,7 +122,7 @@ class RblRuntime:
             raise EngineError('Delegated native policy is not private to Exim')
         if sha(acl.POLICY)!=hashlib.sha256(candidate['content'].encode()).hexdigest():
             raise EngineError('Native ACL has not loaded the reviewed RBL delegation')
-        native=NativeSpamSafety(self.settings);service=native.service()
+        native=NativeSpamSafety(self.settings);service=native.service(deadline=deadline)
         if not service['active']:raise EngineError('Native SpamAssassin must be active for RBL verification')
         result=bounded(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState,MainPID,Job'],
                        timeout=min(3,_remaining(deadline)))
@@ -143,7 +143,7 @@ class RblRuntime:
         version=bounded(['/usr/bin/dpkg-query','-W','-f=${Version}','spamassassin'],
                         timeout=min(3,_remaining(deadline))).stdout.decode().strip()
         if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,100}',version):raise EngineError('SpamAssassin package identity is unavailable')
-        configuration=dict(native=native.configuration_stamp(),owned=controls.runtime_stamp(),package=version)
+        configuration=dict(native=native.configuration_stamp(deadline=deadline),owned=controls.runtime_stamp(),package=version)
         _remaining(deadline)
         return dict(native=service,owned=owned,files=files,configuration=configuration,owned_policy=current['revision'])
 
@@ -219,16 +219,30 @@ class RblRuntime:
             if value is not None:
                 value=dict(value,state='restored');self.store._write_json(directory,FILENAME,value)
 
+    def required(self):
+        """Partial transitions and old SMTP sessions must not use legacy scores."""
+        with self.store.locked(blocking=False) as directory:
+            applied=self._read(directory)
+            transition=self.store._read_json(directory,'rbl-transition.json')
+        if transition is not None:
+            if (transition.get('owner')!='clamshield' or type(transition.get('schema')) is not int or
+                    transition['schema']!=1 or not isinstance(transition.get('state'),str) or transition.get('state') not in
+                    ('prepared','applying','active','removing','review','restored')):
+                raise EngineError('Invalid RBL transition gate')
+            if transition['state'] not in ('prepared','restored'):return True
+        return bool(applied and applied['state']!='restored' or
+                    self.config.exists() or self.config.is_symlink() or self.plugin.exists() or self.plugin.is_symlink())
+
     def load(self,request,*,deadline):
         if (type(getattr(request,'peer_pid',None)) is not int or request.peer_pid<1 or
                 type(getattr(request,'peer_start',None)) is not int or request.peer_start<1):
             raise AccessDenied('Applied RBL settings require authenticated native transport')
-        with self.store.locked() as directory:value=self._read(directory)
+        with self.store.locked(blocking=False) as directory:value=self._read(directory)
         if (value is None or value['state']!='active' or value['revision']!=getattr(request,'native_rbl_revision',None)):
             raise EngineError('No verified applied RBL snapshot matches the native transaction')
         if self._capture(value['revision'],value['zones'],deadline=deadline)!=value['proof']:
             raise EngineError('Applied RBL runtime changed; explicit verification is required')
-        with self.store.locked() as directory:
+        with self.store.locked(blocking=False) as directory:
             if self._read(directory)!=value:raise Conflict('Applied RBL state changed during runtime verification')
         record=value['record']
         return Applied(Snapshot(record['policy'],record['keys'],value['revision']),

@@ -131,6 +131,12 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
     if (not isinstance(scan, dict) or not isinstance(scan.get('detections'), list) or len(scan['detections']) > 2000):
         return incomplete()
     complete = scan.get('complete') is True and not scan.get('errors')
+    if 'rbl_error' in scan:
+        from .rbl_mail import ERRORS
+        error=scan['rbl_error'];complete=False
+        if (isinstance(error,dict) and set(error)=={'reason','revision'} and isinstance(error['reason'],str) and error['reason'] in ERRORS and
+                (error['revision'] is None or isinstance(error['revision'],str) and re.fullmatch(r'[0-9a-f]{64}',error['revision']))):
+            base['rbl_error']=deepcopy(error)
     native_uncertain=native is not None and (native['state']!='listed' or bool(native['error_codes'] or native['unrecognized_codes']))
     complete=complete and not native_uncertain
     if not complete:
@@ -184,6 +190,9 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
             base.setdefault('scan_errors',[]).append('InvalidRblSnapshot')
         else:
             base['rbl']=report
+            score_available=score_available or report['score']!=0
+            if scan.get('rbl_subject_source') in ('owned-spamd','native-spamd'):
+                base['rbl_subject_source']=scan['rbl_subject_source']
             spam_score+=report['score']
             if not report['complete']:
                 complete=False

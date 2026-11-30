@@ -90,9 +90,9 @@ class Snapshot:
                 not math.isfinite(deadline)):
             raise ClamShieldError('Invalid RBL decision context')
         peer = None
-        if not request.flags & 1:
+        if not request.flags & 1 or request.flags & 2:
             peer_status = 'local-submission'
-        elif request.flags & 2 or request.authenticated_id:
+        elif request.authenticated_id:
             peer_status = 'authenticated-submission'
         else:
             try:

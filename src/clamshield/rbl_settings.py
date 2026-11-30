@@ -54,7 +54,7 @@ class RblSettings:
             raise ClamShieldError('Unsafe private RBL storage')
 
     @contextmanager
-    def locked(self):
+    def locked(self,*,blocking=True):
         if os.geteuid() != 0:
             raise AccessDenied('RBL settings require the root bridge')
         # Traverse without resolving symlinks; all subsequent names are relative
@@ -75,7 +75,7 @@ class RblSettings:
             lock = os.open('rbl-settings.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW,
                            0o600, dir_fd=parent)
             self._trusted(os.fstat(lock))
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            fcntl.flock(lock, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
             yield parent
         finally:
             if lock is not None:

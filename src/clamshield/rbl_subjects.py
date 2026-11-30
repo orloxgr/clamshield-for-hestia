@@ -54,6 +54,13 @@ def parse(text, *, revision, producer_sha256):
     if (not lines or not lines[-1].startswith(PREFIX) or
             sum(line.startswith(PREFIX) for line in lines) != 1 or len(lines[-1]) > 8192):
         raise ClamShieldError('Missing or ambiguous native RBL URI evidence')
+    return decode(lines[-1][len(PREFIX):],revision=revision,producer_sha256=producer_sha256)
+
+
+def decode(payload,*,revision,producer_sha256):
+    """Bound native bridge JSON from Exim's report variable, never a header."""
+    if not isinstance(payload,str) or not payload or len(payload.encode('utf-8'))>8192:
+        raise ClamShieldError('Missing or oversized RBL URI evidence')
     def unique(pairs):
         result = {}
         for key, item in pairs:
@@ -62,7 +69,7 @@ def parse(text, *, revision, producer_sha256):
             result[key] = item
         return result
     try:
-        value = json.loads(lines[-1][len(PREFIX):], object_pairs_hook=unique)
+        value = json.loads(payload, object_pairs_hook=unique)
     except (ValueError, RecursionError):
         raise ClamShieldError('Invalid native RBL URI evidence') from None
     return validate(value, revision=revision, producer_sha256=producer_sha256, require_delegation=True)

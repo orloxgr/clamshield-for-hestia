@@ -36,6 +36,11 @@ class MailPolicyTests(unittest.TestCase):
         self.assertEqual(detail['rbl']['weights']['psbl']['spam'],2.7)
         self.assertEqual(detail['rbl']['score'],2.7)
         self.assertEqual(detail['spam_score'],5.2)
+        partial=evaluate(self.policy(),scan('malware',score=None)|{'complete':False,
+            'errors':['EngineError'],'rbl_report':deepcopy(detail['rbl'])},sender='',sha256='a'*64)
+        self.assertFalse(partial['scan_complete'])
+        self.assertEqual('malware',partial['classification'])
+        self.assertEqual(2.7,partial['spam_score'])
 
     def record_detail_fixture(self,decision=None):
         target=mail_inventory.resolve(self.mail.targets(self.context),'first@alice.test')

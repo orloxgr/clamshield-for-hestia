@@ -79,6 +79,7 @@ class DecisionTests(unittest.TestCase):
                 self.assertEqual(len(dns.events), 1)
                 self.assertTrue(dns.events[0][1].endswith('.dbl.dq.spamhaus.net'))
                 self.assertIsNone(result['context']['peer'])
+                if values.get('flags')==3:self.assertEqual('local-submission',result['context']['peer_status'])
                 self.assertTrue(result['complete'])
 
     def test_revision_or_native_identity_mismatch_never_sends_a_query(self):

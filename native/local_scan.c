@@ -27,6 +27,7 @@
 #define CS_MESSAGE_MAX (64 * 1024 * 1024)
 #define CS_HEADERS_MAX (1024 * 1024)
 #define CS_RECIPIENTS_MAX 1000
+#define CS_RBL_SUBJECTS_MAX 8192
 #ifndef CS_TIMEOUT_SECONDS
 #define CS_TIMEOUT_SECONDS 30
 #endif
@@ -100,6 +101,39 @@ static int append_string(unsigned char *buffer, size_t *used,
   if (size) memcpy(buffer + *used, value, size);
   *used += size;
   return 0;
+}
+
+/* Exim's native report variable is trusted transport, unlike RFC822 headers.
+ * Copy only the unique terminal producer record, never report/body snippets.
+ * Missing/ambiguous/oversize metadata is an incomplete check, not SMTP failure. */
+static void native_rbl_subjects(const uschar *report, char *output)
+{
+  const char *prefix = "CLAMSHIELD-RBL/1 ";
+  output[0] = '\0';
+  if (!report) return;
+  size_t length = strnlen((const char *)report, 256 * 1024 + 1);
+  if (length > 256 * 1024) return;
+  const char *at = (const char *)report, *end = at + length;
+  int found = 0;
+  while (at < end) {
+    const char *line = at, *stop = memchr(at, '\n', (size_t)(end - at));
+    if (!stop) stop = end;
+    at = stop < end ? stop + 1 : end;
+    while (line < stop && (*line == ' ' || *line == '\t')) ++line;
+    while (stop > line && (stop[-1] == ' ' || stop[-1] == '\t' || stop[-1] == '\r')) --stop;
+    if (line == stop) continue;
+    if (found || (size_t)(stop - line) < strlen(prefix) ||
+        memcmp(line, prefix, strlen(prefix))) {
+      if (found) { output[0] = '\0'; return; }
+      continue;
+    }
+    line += strlen(prefix);
+    size_t size = (size_t)(stop - line);
+    if (!size || size > CS_RBL_SUBJECTS_MAX) return;
+    for (size_t i = 0; i < size; ++i)
+      if ((unsigned char)line[i] < 32 || (unsigned char)line[i] > 126) return;
+    memcpy(output, line, size); output[size] = '\0'; found = 1;
+  }
 }
 
 /* Only validated recipient indexes and fixed class groups enter an expansion.
@@ -177,7 +211,12 @@ int local_scan(int body, uschar **return_text)
   int rbl_delegated = rbl_revision && *rbl_revision;
   /* Legacy ACLs keep exactly protocol 06. Delegation is a native ACL fact,
    * never an RFC822 header or sender-supplied assertion. */
-  if (rbl_delegated) memcpy(request, "CSMAIL07", 8);
+  char rbl_subjects[CS_RBL_SUBJECTS_MAX + 1];
+  rbl_subjects[0] = '\0';
+  if (rbl_delegated) {
+    memcpy(request, "CSMAIL08", 8);
+    native_rbl_subjects(expand_string(US"$spam_report"), rbl_subjects);
+  }
   if (!authenticated ||
       append_string(request, &used, message_id, 128) ||
       append_string(request, &used, sender_address, 1024) ||
@@ -189,6 +228,7 @@ int local_scan(int body, uschar **return_text)
       append_string(request, &used, native_dnsbl_value, 2048) ||
       append_string(request, &used, native_mime_blocked, 1)) goto done;
   if (rbl_delegated && append_string(request, &used, rbl_revision, 64)) goto done;
+  if (rbl_delegated && append_string(request, &used, (const uschar *)rbl_subjects, CS_RBL_SUBJECTS_MAX)) goto done;
   for (int i = 0; i < recipients_count; ++i)
     if (append_string(request, &used, recipients_list[i].address, 1024)) goto done;
   out = message_snapshot(body);

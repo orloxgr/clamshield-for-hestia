@@ -96,12 +96,8 @@ class MailBroker:
         self.acceptance=MailAcceptance(settings,store,hestia,native);self.delivery=MailDelivery(settings,store,hestia,native)
 
     def plan(self,request):
-        if getattr(request,'native_rbl_revision',''):
-            # The transport/ACL can bind an explicit delegation revision, but
-            # until the transition controller verifies its immutable snapshot,
-            # no partial installation may issue a clean verdict or extra query.
-            # handle() preserves native delivery with an incomplete check.
-            raise EngineError('RBL delegation requires a verified activation snapshot')
+        from .rbl_mail import MessageRbl
+        rbl=MessageRbl(self.settings,request,deadline=self.hestia.deadline or time.monotonic()+25)
         rows=inventory(self.hestia);original=[resolve(rows,recipient) for recipient in request.recipients]
         # Only authenticated native ACL variables reach this path. Aggregate
         # diagnostics are optional; their storage cannot block delivery.
@@ -126,18 +122,8 @@ class MailBroker:
                           not (policy and policy['enabled'])) for target,policy in zip(original,policies)]
         managed=any(policy and policy['enabled'] for policy in policies)
         native_observed=bool(request.native_mime_blocked or request.native_dnsbl_zone or request.native_dnsbl_value)
-        if not managed and not any(native_av) and not any(native_spam) and not native_observed:return None
+        if not managed and not any(native_av) and not any(native_spam) and not native_observed and not rbl.required:return None
         native_result=None
-        if any(native_spam):
-            from .native_spam import rejection_threshold
-            from .native_spam_client import NativeSpamAssassin
-            try:
-                threshold=rejection_threshold()
-                native_result=(dict(score=request.native_spam_score,source='native-exim-acl') if request.native_spam_score is not None
-                               else NativeSpamAssassin().scan(request.fd,deadline=self.hestia.deadline or time.monotonic()+20))
-                native_result=dict(native_result,threshold=threshold,complete=True)
-            except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):
-                native_result=dict(complete=False,source='native-spamd-unavailable')
         sha256=digest_snapshot(request.fd)
         if managed or any(native_av):
             scanner=self.scanner_factory()
@@ -148,6 +134,15 @@ class MailBroker:
             scan=scanner.scan(request.fd)
         else:scan=dict(complete=False,sha256=sha256,spam_score=None,detections=[],errors=[])
         if scan.get('sha256')!=sha256:raise EngineError('Mail scan does not match the native snapshot')
+        if any(native_spam):
+            from .native_spam import rejection_threshold
+            from .native_spam_client import NativeSpamAssassin
+            try:
+                native_result=rbl.native(NativeSpamAssassin().scan,threshold=rejection_threshold(),
+                                         deadline=self.hestia.deadline or time.monotonic()+20)
+            except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):
+                native_result=dict(complete=False,source='native-spamd-unavailable')
+        rbl.finish(scan,native_result)
         current=inventory(self.hestia);items=[]
         for index,recipient in enumerate(request.recipients):
             target=resolve(current,recipient)
@@ -162,7 +157,7 @@ class MailBroker:
             from .native_mime_context import observe as mime_observation
             mime=mime_observation(request.native_mime_blocked)
             if mime is not None:decision['native_mime']=mime
-            if request.native_spam_score is not None:
+            if request.native_spam_score is not None and (not rbl.required or rbl.early_verified):
                 decision['native_spamassassin']={'score':request.native_spam_score,'source':'native-exim-acl'}
             if not policy['enabled'] and native_av[index]:
                 from .native_gate import baseline
@@ -181,6 +176,8 @@ class MailBroker:
                 elif mime is not None:
                     decision.update(action='reject',classification='native-mime')
                 elif decision.get('native_dnsbl') is not None:
+                    decision.update(action='deliver',classification='incomplete',scan_complete=False)
+                if scan.get('rbl_error') and decision['action']!='reject':
                     decision.update(action='deliver',classification='incomplete',scan_complete=False)
             if native_spam[index] and not policy['enabled']:
                 decision['native_spamassassin']=native_result

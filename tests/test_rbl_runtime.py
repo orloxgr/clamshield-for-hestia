@@ -41,6 +41,26 @@ class RuntimeTests(unittest.TestCase):
         self.maps.start();self.addCleanup(self.maps.stop)
 
     def activate(self):return self.runtime.activate(expected_revision=self.saved['revision'],zones=[])
+
+    def test_smtp_reads_never_wait_for_a_settings_or_transition_lock(self):
+        self.activate()
+        with self.store.locked():
+            with self.assertRaises(BlockingIOError):self.runtime.required()
+            with self.assertRaises(BlockingIOError):self.runtime.load(self.request(),deadline=time.monotonic()+2)
+
+
+    def test_partial_delegation_and_transition_gate_old_native_sessions(self):
+        self.runtime.config=self.root/'owned.cf';self.runtime.plugin=self.root/'owned.pm'
+        self.assertFalse(self.runtime.required())
+        self.runtime.config.write_text('partial delegation')
+        self.assertTrue(self.runtime.required());self.runtime.config.unlink()
+        for state,required in (('prepared',False),('applying',True),('active',True),('review',True),('restored',False)):
+            with self.store.locked() as directory:
+                self.store._write_json(directory,'rbl-transition.json',dict(owner='clamshield',schema=1,state=state))
+            self.assertIs(required,self.runtime.required())
+        self.activate();self.assertTrue(self.runtime.required())
+        self.runtime.retire();self.assertFalse(self.runtime.required())
+
     def request(self,**changes):
         return SimpleNamespace(**(dict(peer_pid=os.getpid(),peer_start=1,native_rbl_revision=self.saved['revision'],
             flags=1,authenticated_id='',remote_ip='8.8.8.8')|changes))
