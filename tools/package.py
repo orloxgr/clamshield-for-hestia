@@ -15,7 +15,7 @@ def main():
     prefix='clamshield-hestia-'+version
     names=['README.md','LICENSE','pyproject.toml','entry.py','tools/install.py','tools/uninstall.py','tools/package.py',
            'tools/spamassassin-config.pl','tools/spamassassin-report.pm','tools/rbl-subjects.pm','tools/signature-memory-probe.py',
-           'tools/native-spam-config.pl','tools/native-spam-safety.pm']
+           'tools/native-spam-config.pl','tools/native-spam-safety.pm','tools/rbl-inventory.pl']
     for directory in ('src','panel','config','systemd','native','docs','tests'):
         for path in (ROOT/directory).rglob('*'):
             if {'__pycache__','node_modules'}.intersection(path.parts) or path.suffix=='.pyc':continue

@@ -250,3 +250,57 @@ binds that path to the same loopback server; no production resolver change was
 made. No shared service/config, public provider, real mailbox or live server was
 touched. Installed dual-daemon activation, migration, root UI/actions, access
 tests and SMTP/update/removal acceptance remain required by the full goal.
+
+## Installed migration inventory — 2026-11-30
+
+`tools/rbl-inventory.pl` invokes the installed SpamAssassin parser as
+`debian-spamd`, separately for native preferences and the owned fixed no-Bayes
+include. It lints without checking a message or sending DNS. The raw private
+catalog contains parsed lookup definitions, all four installed score sets,
+effective DNS restrictions/toggles and meta-rule dependencies. It can contain
+keyed endpoints and must never become an HTTP/audit payload.
+
+`rbl_inventory.collect()` checks root storage and source stamps around both
+reads, also inventories the native Exim list file, and returns normalized
+catalog identities, scores and review gaps without raw endpoints or keys. Exim
+entries with exact supported filters produce private candidate delegation zones;
+unsupported managed expressions require review and unrelated entries remain
+unmanaged. The preview says `can_delegate`, not applied/delegated runtime state.
+Collection does not write configuration, settings or service files.
+
+Category mapping recognizes exact IP answers, bounded canonical URI numeric
+ranges/masks, and simple anchored four-octet patterns. It verifies all documented
+answer variants in a category, including DNSWL trust levels. Unsupported forms,
+ambiguous shared lookup sets, multiple score contributions and partial-category
+coverage are explicit review gaps, never guessed scores. Internal `__` rules
+are meta inputs, not point contributions. An explicit installed zero remains zero.
+Transitive meta dependencies are listed for migration review; this step does not
+silently translate arbitrary content-dependent or negated composite formulas.
+
+The proposed fresh policy takes the owned network/no-Bayes score set and selects
+PSBL alone, retaining the other installed score sets in the review. Upgrade
+proposals select nothing and do not overwrite saved settings. Missing optional
+category weights must be reviewed before enabling that list. This constructor is
+not an installer initialization path or an Apply operation yet. Parsed native
+settings are also not proof that a running daemon uses them.
+
+The shared alias catalog now includes public `sbl-xbl` and DQS ZEN component
+zones for consistent inventory/delegation. It does not introduce new connector
+modes. Excluded provider lists remain visible as unmanaged rule identities and
+are not disabled by this inventory. Broader migration resolution and explicit
+receipts remain required, including unsupported conditions and composite rules.
+
+The guarded final-source harness passed 231 tests without skips. It ran the real
+installed parser for both paths and found 57 directly mapped category weights,
+with remaining missing/unsupported/ambiguous categories shown for review and
+eight transitive dependent rules. A temporary candidate include changed PSBL's
+four score sets to 1.111/3.123/2.222/4.567 and DNSWL Low to zero. The inventory
+preserved those exact values and the fresh proposal used 3.123, proving the values
+come from parsed configuration rather than hardcoded defaults. The candidate was
+never installed. Twelve portable inventory tests pass on Windows. Existing real
+Exim private-queue and SA packet/MIME proofs still pass. No installed config,
+service, real mailbox, public provider or live server changed.
+
+The full goal remains active: applied immutable receipts/process proofs and
+broker invocation, complete migration review/actions, Settings/RBLs UI, access
+tests and installed SMTP/update/removal acceptance are still outstanding.

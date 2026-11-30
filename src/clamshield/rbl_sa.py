@@ -8,15 +8,12 @@ import re
 from pathlib import PurePosixPath
 
 from .errors import ClamShieldError, EngineError
-from .rbl_catalog import CATALOG
+from .rbl_catalog import ALIASES
 
 
 # Native public Spamhaus aliases overlap the selected ZEN/DBL datasets. New
 # provider access uses DQS; old aliases are inventoried during explicit migration.
-ZONES = tuple(sorted({row.zone for row in CATALOG.values()} | {
-    'zen.spamhaus.org', 'sbl.spamhaus.org', 'xbl.spamhaus.org',
-    'pbl.spamhaus.org', 'dbl.spamhaus.org',
-}))
+ZONES = tuple(sorted({zone for aliases in ALIASES.values() for zone in aliases}))
 MARKER = '# Managed by clamshield: RBL queries delegated to the mail broker\n'
 
 

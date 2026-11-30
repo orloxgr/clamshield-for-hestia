@@ -35,6 +35,13 @@ CATALOG = {row.id: row for row in (
     ListSpec('iadb', 'iadb', 'ISIPP IADB', 'ip-reputation', 'iadb.isipp.com'),
 )}
 
+# Existing public/DQS component endpoints covered by the managed ZEN/DBL data.
+# These identify migration/delegation scope, not additional connection modes.
+ALIASES = {identifier: frozenset({row.zone}) for identifier,row in CATALOG.items()}
+ALIASES['spamhaus-zen'] |= frozenset(name+'.spamhaus.org' for name in ('zen','sbl','xbl','pbl','sbl-xbl'))
+ALIASES['spamhaus-zen'] |= frozenset(name+'.dq.spamhaus.net' for name in ('sbl','xbl','pbl','sbl-xbl'))
+ALIASES['spamhaus-dbl'] |= frozenset({'dbl.spamhaus.org'})
+
 # Only currently documented ZEN meanings; do not broaden to all loopback replies.
 ZEN = {2: 'sbl', 3: 'css', 4: 'xbl', 9: 'drop', 10: 'pbl-isp',
        11: 'pbl-spamhaus', 30: 'bcl'}

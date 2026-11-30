@@ -1,0 +1,119 @@
+from copy import deepcopy
+import json
+import unittest
+
+from clamshield.errors import ClamShieldError
+from clamshield.rbl_inventory import exim_lists,identify,proposal,summarize
+
+
+def rule(name,scores=None,*,rbl=None,uri=None,flags='',dependencies=None):
+    return dict(name=name,scores=scores or [0,0,0,0],rbl=rbl,uri=uri,flags=flags,dependencies=dependencies or [])
+
+
+def catalog(*rules,**changes):
+    return dict(schema=1,version='4.0.2',skip_rbl_checks=0,skip_uribl_checks=0,
+                dns_query_blocked={},rules=list(rules))|changes
+
+
+class InventoryTests(unittest.TestCase):
+    def test_network_category_scores_are_copied_with_other_score_sets_retained_in_preview(self):
+        original=catalog(rule('PSBL',[0,2.7,0,3.1],rbl=['check_rbl',['psbl-lastexternal','psbl.surriel.com.','127.0.0.2']]))
+        result=summarize(original);value=proposal(result,fresh=True)
+        self.assertEqual([0,2.7,0,3.1],result['lists']['psbl']['category_scores']['spam'])
+        self.assertEqual({'spam':2.7},value['lists']['psbl']['scores'])
+        self.assertEqual(['psbl'],[name for name,row in value['lists'].items() if row['enabled']])
+        self.assertEqual(original['rules'][0]['scores'],[0,2.7,0,3.1])
+        self.assertFalse(any(row['enabled'] for row in proposal(result,fresh=False)['lists'].values()))
+
+    def test_keyed_set_and_subrule_inventory_never_exports_endpoint_or_key(self):
+        value=catalog(rule('__ZEN',rbl=['check_rbl',['zen-lastexternal','private-key.zen.dq.spamhaus.net.']]),
+            rule('SBL',[0,2.596,0,2.596],rbl=['check_rbl_sub',['zen-lastexternal','127.0.0.2']]),
+            rule('CSS',[0,3,0,3],rbl=['check_rbl_sub',['zen-lastexternal','127.0.0.3']]))
+        result=summarize(value)
+        self.assertEqual([0,2.596,0,2.596],result['lists']['spamhaus-zen']['category_scores']['sbl'])
+        self.assertEqual([0,3,0,3],result['lists']['spamhaus-zen']['category_scores']['css'])
+        self.assertIn('xbl',result['lists']['spamhaus-zen']['missing'])
+        self.assertNotIn('private-key',json.dumps(result))
+        self.assertNotIn('dq.spamhaus.net',json.dumps(result))
+
+    def test_dbl_numeric_canonical_predicates_are_scoped_to_domain_checks(self):
+        # URIDNSBL canonicalizes 127.0.1.2 into its unsigned integer value.
+        value=catalog(rule('DBL',[0,2.5,0,2.5],uri=dict(zone='private-key.dbl.dq.spamhaus.net',
+            type='A',is_rhsbl=1,subtest='2130706690-2130706690'),flags='domains_only'))
+        result=summarize(value)
+        self.assertEqual([0,2.5,0,2.5],result['lists']['spamhaus-dbl']['category_scores']['spam'])
+        changed=deepcopy(value);changed['rules'][0]['uri']['is_rhsbl']=0
+        self.assertTrue(summarize(changed)['lists']['spamhaus-dbl']['rules'][0]['reason'])
+
+    def test_ambiguous_partial_and_unsupported_conditions_are_never_guessed(self):
+        for value in (catalog(rule('ONE',[0,2,0,2],rbl=['check_rbl',['psbl','psbl.surriel.com','127.0.0.2']]),
+                              rule('TWO',[0,3,0,3],rbl=['check_rbl',['psbl','psbl.surriel.com','127.0.0.2']])),
+                      catalog(rule('COMPLEX',[0,2,0,2],rbl=['check_rbl',['psbl','psbl.surriel.com','(?{system})']])),
+                      catalog(rule('NON_IP',[0,2,0,2],rbl=['check_rbl_envfrom',['psbl','psbl.surriel.com','127.0.0.2']]))):
+            with self.subTest(value=value):
+                result=summarize(value)['lists']['psbl']
+                self.assertTrue(result['review_required'])
+                self.assertEqual({},result['category_scores'])
+
+    def test_dnswl_level_requires_uniform_complete_provider_category_coverage(self):
+        value=catalog(rule('DNSWL_LOW',[0,-.7,0,-.7],rbl=['check_rbl',['dnswl-lastexternal','list.dnswl.org',r'^127\.0\.\d+\.1$']]))
+        result=summarize(value)['lists']['dnswl']
+        self.assertEqual([0,-.7,0,-.7],result['category_scores']['low'])
+        value['rules'][0]['rbl'][1][2]='127.0.10.1'
+        self.assertIn('low',summarize(value)['lists']['dnswl']['ambiguous'])
+
+    def test_effective_denies_and_global_toggles_are_separate_from_stored_scores(self):
+        row=rule('PSBL',[0,2.7,0,2.7],rbl=['check_rbl',['psbl','psbl.surriel.com.','127.0.0.2']])
+        for restrictions,skip,enabled in (({'*':1},0,False),({'*':1,'psbl.surriel.com':0},0,True),({},1,False)):
+            result=summarize(catalog(row,dns_query_blocked=restrictions,skip_rbl_checks=skip))['lists']['psbl']
+            self.assertEqual(enabled,result['rules'][0]['dns_allowed'])
+            self.assertEqual(2.7,result['category_scores']['spam'][1])
+
+    def test_transitive_and_negated_meta_dependencies_remain_visible_for_review(self):
+        result=summarize(catalog(rule('PSBL',[0,2.7,0,2.7],rbl=['check_rbl',['psbl','psbl.surriel.com']]),
+            rule('COMPOUND',[0,1,0,1],dependencies=['PSBL']),rule('SECOND',[0,1,0,1],dependencies=['COMPOUND']),
+            rule('OTHER',[0,1,0,1],rbl=['check_rbl',['other','unmanaged.example']]),
+            rule('GTUBE',[0,1000,0,1000])))
+        self.assertEqual(['COMPOUND','SECOND'],result['dependent_rules'])
+        self.assertEqual(['OTHER'],result['unmanaged_dns_rules'])
+
+    def test_exact_native_exim_entries_are_reviewed_without_publishing_keys(self):
+        public,zones=exim_lists('private-key.zen.dq.spamhaus.net!=127.255.255.252\nbl.spamcop.net=127.0.0.2\ncustom.private.example\n+include_unknown')
+        self.assertEqual(('bl.spamcop.net','private-key.zen.dq.spamhaus.net'),zones)
+        self.assertEqual(['spamhaus-zen','spamcop',None,None],[row['id'] for row in public['entries']])
+        self.assertNotIn('private-key',json.dumps(public));self.assertNotIn('custom.private',json.dumps(public))
+        self.assertTrue(exim_lists('zen.spamhaus.org=127.0.0.2/24')[0]['review_required'])
+        self.assertEqual(('zen.spamhaus.org',),exim_lists('ZEN.SPAMHAUS.ORG.')[1])
+        for zone in ('sbl-xbl.spamhaus.org','private-key.xbl.dq.spamhaus.net'):
+            self.assertEqual('spamhaus-zen',identify(zone))
+        self.assertIsNone(identify('nested.private-key.zen.dq.spamhaus.net'))
+        self.assertIsNone(identify('-key.zen.dq.spamhaus.net'))
+        self.assertTrue(exim_lists('${lookup{private-key}lsearch{/private/file}}')[0]['review_required'])
+
+    def test_malformed_parser_data_fails_before_constructing_any_policy(self):
+        for value in (catalog(rule('ONE'),rule('ONE')),catalog(rule('BAD',[0,float('nan'),0,0])),
+                      catalog(rule('BAD',rbl=['check_rbl','not-arguments'])),catalog(private_key='secret')):
+            with self.assertRaises(ClamShieldError):summarize(value)
+
+    def test_internal_meta_inputs_do_not_add_points_and_explicit_zero_is_preserved(self):
+        internal=rule('__PSBL',[.001,.001,.001,.001],rbl=['check_rbl',['psbl','psbl.surriel.com']])
+        public=rule('PSBL',[0,2.7,0,2.7],rbl=['check_rbl_sub',['psbl','127.0.0.2']])
+        self.assertEqual([0,2.7,0,2.7],summarize(catalog(internal,public))['lists']['psbl']['category_scores']['spam'])
+        public['scores']=[0,0,0,0]
+        self.assertEqual([0,0,0,0],summarize(catalog(internal,public))['lists']['psbl']['category_scores']['spam'])
+
+    def test_pbl_octet_pattern_preserves_one_weight_for_its_two_categories(self):
+        result=summarize(catalog(rule('PBL',[0,3.335,0,3.558],rbl=['check_rbl',
+            ['zen-lastexternal','zen.spamhaus.org',r'^127\.0\.0\.1[01]$']])))['lists']['spamhaus-zen']
+        self.assertEqual([0,3.335,0,3.558],result['category_scores']['pbl-isp'])
+        self.assertEqual([0,3.335,0,3.558],result['category_scores']['pbl-spamhaus'])
+
+    def test_ambiguous_lookup_set_cannot_attribute_a_subrule_to_a_provider(self):
+        result=summarize(catalog(rule('__ONE',rbl=['check_rbl',['shared','psbl.surriel.com']]),
+            rule('__TWO',rbl=['check_rbl',['shared','other.example']]),
+            rule('SUB',[0,2.7,0,2.7],rbl=['check_rbl_sub',['shared','127.0.0.2']])))
+        self.assertTrue(result['lists']['psbl']['review_required'])
+        self.assertEqual({},result['lists']['psbl']['category_scores'])
+
+
+if __name__=='__main__':unittest.main()
