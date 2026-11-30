@@ -22,7 +22,7 @@ class ControlTests(unittest.TestCase):
 
     def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
         with patch('clamshield.rbl_controls.RblControls') as controls:
-            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt'):
+            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt','rbl-transition-status','rbl-prepare','rbl-apply','rbl-restore'):
                 with self.subTest(action=action),self.assertRaises(AccessDenied):
                     self.app().dispatch(dict(actor='alice',action=action,admin=True,role='admin',credentials={'spamhaus':'fixture-secret'}))
             controls.assert_not_called()
@@ -31,7 +31,7 @@ class ControlTests(unittest.TestCase):
         with patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=None):
             status=self.request('rbl-status')
         self.assertIsNone(status['draft']);self.assertEqual('not-applied',status['runtime']['state'])
-        self.assertFalse(status['activation_available']);self.assertEqual(11,len(status['catalog']))
+        self.assertTrue(status['activation_available']);self.assertEqual(11,len(status['catalog']))
         self.assertIsNone(RblSettings(self.settings).read())
 
     def test_draft_creation_uses_installed_weights_and_never_enables_upgrade_defaults(self):
@@ -122,6 +122,67 @@ class ControlTests(unittest.TestCase):
         with self.store.connection() as db:
             saved=db.execute('SELECT payload FROM maintenance WHERE id=?',(result['task_id'],)).fetchone()[0]
         self.assertNotIn('fixture-secret',saved)
+
+    def review_fixture(self):
+        from test_rbl_transition import engine_plan
+        saved=self.initialize()
+        uri=dict(schema=1,aggregation='maximum-per-message',rules={})
+        return dict(state='prepared',phase='prepared',reviewer=dict(actor='admin',identity=self.ids['admin']),token='e'*32,
+            plan=dict(revision=saved['revision'],zones=['fixture-secret.zen.dq.spamhaus.net'],stamp={'private':'private-source-hash'},
+                replay={scope:engine_plan() for scope in ('native','owned')},uri={scope:uri for scope in ('native','owned')},
+                native_policy=dict(schema=1,entries=[]))),saved
+
+    def test_prepare_queue_is_actor_scoped_and_global_pending_prevents_conflicting_operations(self):
+        saved=self.initialize()
+        result=self.app().dispatch(dict(actor='admin',owner='alice',action='rbl-prepare',revision=saved['revision'],reviewer={'actor':'alice'}))
+        with self.store.connection() as db:task=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(result['task_id'],)).fetchone())
+        self.assertEqual(('admin','admin-generation'),(task['owner'],task['identity']))
+        self.assertEqual({'revision':saved['revision']},json.loads(task['payload']))
+        with self.assertRaises(Conflict):self.request('rbl-restore')
+        claimed=self.store.claim_task('fixture-worker');self.store.finish_task(claimed,error='explicit test failure')
+        self.assertTrue(self.request('rbl-restore')['queued'])
+
+    def test_safe_review_excludes_native_keys_hashes_and_recreated_administrator(self):
+        value,saved=self.review_fixture()
+        with patch('clamshield.rbl_controls.RblTransition.read',return_value=value):
+            result=self.request('rbl-transition-status')
+            self.assertEqual(saved['revision'],result['review']['revision']);self.assertFalse(result['pending'])
+            self.assertNotIn('fixture-secret',json.dumps(result));self.assertNotIn('private-source-hash',json.dumps(result))
+            self.ids['admin']='replacement'
+            self.assertIsNone(self.request('rbl-transition-status')['review'])
+
+    def test_apply_requires_current_review_and_never_queues_forged_or_old_tokens(self):
+        value,saved=self.review_fixture()
+        with patch('clamshield.rbl_controls.RblTransition.read',return_value=value):
+            for token in (None,'f'*32,[],{'token':'e'*32}):
+                with self.assertRaises(Conflict):self.request('rbl-apply',revision=saved['revision'],review_token=token,acknowledged=True)
+            with self.assertRaises(ClamShieldError):self.request('rbl-apply',revision=saved['revision'],review_token='e'*32)
+            result=self.request('rbl-apply',revision=saved['revision'],review_token='e'*32,acknowledged=True)
+        with self.store.connection() as db:
+            task=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(result['task_id'],)).fetchone())
+        self.assertEqual({'revision':saved['revision'],'review_token':'e'*32},json.loads(task['payload']))
+        self.assertNotIn('fixture-secret',task['payload'])
+
+    def test_worker_apply_binds_saved_identity_reauthorizes_and_returns_only_public_status(self):
+        controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
+        with patch('clamshield.rbl_controls.RblTransition') as factory:
+            factory.return_value.apply.return_value=dict(state='active',verified=True,revision='a'*64,private_key='fixture-secret')
+            result=controls.run_transition(context,'rbl-apply',dict(revision='a'*64,review_token='e'*32))
+            options=factory.return_value.apply.call_args.kwargs
+            self.assertEqual(dict(actor='admin',identity='admin-generation'),options['reviewer'])
+            self.assertTrue(result['verified']);self.assertNotIn('private_key',result)
+            self.ids['admin']='replacement'
+            with self.assertRaises(AccessDenied):options['authorize']()
+            factory.reset_mock()
+            with self.assertRaises(AccessDenied):controls.run_transition(context,'rbl-restore',{})
+            factory.assert_not_called()
+
+    def test_transition_task_results_do_not_follow_recreated_administrator(self):
+        self.request('rbl-restore');task=self.store.claim_task('fixture-worker')
+        self.store.finish_task(task,result={'restored':True})
+        self.assertEqual('completed',self.request('rbl-transition-status')['latest']['status'])
+        self.ids['admin']='replacement'
+        self.assertIsNone(self.request('rbl-transition-status')['latest'])
 
 
 if __name__=='__main__':unittest.main()

@@ -34,7 +34,7 @@
   const status=result.state==='testing'?'Interrupted or pending test — refresh status':result.state==='passed'?'Positive and negative controls passed':('Test failed: '+result.reason);
   return 'Access: '+status+' · '+date(result.finished||result.started)+(result.current?'':' · Older settings')+(result.state==='passed'&&!result.fresh?' · Expired':'');
  }
- function changed(){dirty=true;$('cs-rbl-save-status').textContent='Unsaved changes. Save before testing access.';}
+ function changed(){dirty=true;$('cs-rbl-save-status').textContent='Unsaved changes. Save before testing access.';renderTransition();}
  function renderLegacy(){
   const target=$('cs-rbl-legacy');target.replaceChildren();
   const details=node('details'),summary=node('summary','Existing SpamAssassin DNS settings',{className:'button'});details.append(summary);
@@ -56,11 +56,12 @@
   });});details.append(legacy);target.append(details);
  }
  function render(){
+  dirty=false;
   const runtime=$('cs-rbl-runtime');runtime.replaceChildren();
   paragraph(runtime,'Applied runtime: '+state.runtime.state+' · '+(state.runtime.verified?'Verified':'Not verified'));
   if(state.draft)paragraph(runtime,'Saved draft: '+(state.runtime.revision===state.draft.revision?'Same revision as applied runtime':'Not applied to the current runtime'));
   paragraph(runtime,state.activation_note);
-  renderLegacy();const draft=state.draft;form.hidden=!draft;$('cs-rbl-create').hidden=!!draft;
+  renderLegacy();renderTransition();const draft=state.draft;form.hidden=!draft;$('cs-rbl-create').hidden=!!draft;
   $('cs-rbl-key-review').hidden=!draft;$('cs-rbl-key-review-result').replaceChildren();
   $('cs-rbl-lists').replaceChildren();$('cs-rbl-credentials').replaceChildren();
   if(!draft){feedback('Existing settings retained. Create a draft to review the new setup.');return;}
@@ -107,6 +108,54 @@
   dirty=false;$('cs-rbl-save-status').textContent='Saved draft loaded. Saving choices does not apply them to running mail checks.';
  }
  async function load(){feedback('Reading RBL status…');state=await request('rbl-status');loaded=true;render();feedback('Status refreshed.');}
+ async function transition(action,fields={}){
+  const result=await request(action,fields);feedback('RBL operation queued: '+result.task_id+'.');
+  const deadline=Date.now()+90000;
+  do{
+   state.transition=await request('rbl-transition-status');renderTransition();
+   if(!state.transition.pending){
+    const task=state.transition.latest;await load();
+    feedback(task?.id===result.task_id?(task.status==='completed'?'RBL operation completed.':('RBL operation failed: '+(task.error||'Inspect configuration history.'))):'Refresh configuration history for this operation.');return;
+   }
+   if(root.hidden)break;
+   await new Promise(resolve=>setTimeout(resolve,2000));
+  }while(Date.now()<deadline);
+  feedback('The operation is still queued or running. Refresh status to check the result. No operation was retried.');
+ }
+ function renderTransition(){
+  const target=$('cs-rbl-transition');target.replaceChildren();if(!state?.activation_available)return;
+  target.append(node('h3','Review and apply'));
+  const current=state.transition||{},task=current.latest;
+  if(task)paragraph(target,'Latest operation: '+({'rbl-prepare':'Prepare review','rbl-apply':'Apply new setup','rbl-restore':'Restore previous handling'}[task.action]||task.action)+' · '+task.status+(task.error?' · '+task.error:''));
+  paragraph(target,'Apply and Restore briefly restart both spam scanners and reload the owned mail integration. Unavailable ClamShield checks use native delivery and remain incomplete. Restore keeps saved choices and provider keys.');
+  const prepare=node('button','Prepare RBL review',{type:'button',className:'button',disabled:!state.draft||dirty||!!current.pending});
+  prepare.addEventListener('click',()=>run(prepare,()=>transition('rbl-prepare',{revision:state.draft.revision})));target.append(prepare);
+  const restore=node('button','Restore previous RBL handling',{type:'button',className:'button',disabled:!!current.pending});
+  restore.addEventListener('click',()=>run(restore,()=>transition('rbl-restore')));target.append(document.createTextNode(' '),restore);
+  if(current.pending)paragraph(target,'An RBL operation is queued or running. Further changes cannot be queued until it finishes.');
+  const review=current.review;if(!review||dirty||review.revision!==state.draft?.revision)return;
+  const details=node('details',undefined,{open:true});details.append(node('summary','Prepared changes',{className:'button'}));
+  for(const group of ['ip-blocklist','domain-blocklist','ip-reputation']){const ids=review.policy.order[group];
+   details.append(node('h4',{'ip-blocklist':'IP blocklists: first match stops later queries','domain-blocklist':'Domain checks: greatest DBL score once per message','ip-reputation':'Independent IP reputation'}[group]||group));
+   for(const id of ids){const row=review.policy.lists[id],label=state.catalog.find(item=>item.id===id)?.label||id;
+    paragraph(details,label+': '+(row.enabled?'Enabled':'Disabled')+' · '+Object.entries(row.scores).map(([category,score])=>category+' '+score).join(' · '));
+   }
+  }
+  for(const scope of ['native','owned']){
+   details.append(node('h4',scope==='native'?'Native SpamAssassin compatibility':'ClamShield SpamAssassin compatibility'));
+   paragraph(details,'URL host/nameserver IP rules contribute their greatest applicable weight once per message, separately from DBL. Four installed score sets are preserved below.');
+   for(const [name,row] of Object.entries(review.uri[scope].rules))paragraph(details,name+': '+(row.enabled?(review.policy.lists['spamhaus-zen'].enabled?'Enabled':'Preserved enabled rule; inactive because Spamhaus ZEN is disabled'):'Disabled')+' · '+row.modes.join(' + ')+' · scores '+row.scores.join(', ')+(row.administrative?' · access diagnostics only; zero points':''));
+   const metas=node('details');metas.append(node('summary','Dependent content and list rules',{className:'button'}));
+   for(const [name,row] of Object.entries(review.replay[scope].rules))paragraph(metas,name+': '+row.expression+' · scores '+row.scores.join(', '));details.append(metas);
+  }
+  paragraph(details,'Native SMTP positive-list conditions remain limited to recipients using native handling. Managed recipients follow their selected email policy. Provider failures add no points.');
+  for(const row of review.native_policy.entries)paragraph(details,(state.catalog.find(item=>item.id===row.id)?.label||row.id)+' · '+row.categories.join(', ')+(row.condition?' · '+row.condition.operator+' '+row.condition.codes.join(', '):''));
+  target.append(details);
+  const confirm=node('input',undefined,{type:'checkbox'}),line=node('p');field(line,'I reviewed these priorities, scores and compatibility changes',confirm);target.append(line);
+  const apply=node('button','Apply new RBL setup',{type:'button',className:'button',disabled:true});
+  confirm.disabled=!!current.pending;confirm.addEventListener('change',()=>{apply.disabled=!confirm.checked||!!current.pending;});
+  apply.addEventListener('click',()=>run(apply,()=>transition('rbl-apply',{revision:review.revision,review_token:review.review_token,acknowledged:'true'})));target.append(apply);
+ }
  function review(inventory,changes=[]){
   const target=$('cs-rbl-review');target.replaceChildren();
   for(const name of ['native','owned']){

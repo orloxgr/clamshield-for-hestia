@@ -934,3 +934,45 @@ Public prepare/apply/restore jobs and UI, URI-dependent meta reconciliation,
 visible URI contributions/proposed aggregation, current per-list mail health,
 lifecycle/fresh defaults/recovery and installed acceptance remain required.
 No shared service/configuration or live operation occurred. Goal active.
+
+## Queued RBL review, Apply and Restore — 2026-11-30
+
+The administrator API and Settings -> RBLs now expose Prepare RBL review,
+Apply new RBL setup and Restore previous RBL handling through the existing
+maintenance queue. All jobs use the initiating administrator's own account
+identity, even while the panel is viewing another account. Global pending RBL
+jobs prevent conflicting transition requests. Status/results are scoped to that
+administrator generation; recreating an account does not reveal prior results.
+Save/prepare do not activate the draft. Apply requires a current identity-bound
+review token, unchanged draft revision and explicit acknowledgement. The worker
+passes live authorization callbacks to Apply and Restore, including checks before
+service actions and final runtime publication/retirement. Provider controls and
+source bindings are checked again by the existing controller. Uncertain actions
+remain review failures; the UI polls status but never repeats the operation.
+
+The review projects only validated provider policy, priority, native return-code
+conditions, dependent expressions and URI rule weights. Private native zones,
+source fingerprints and provider keys stay in root storage. Payloads contain only
+revision/token. Results contain only operation outcome/revision, not raw receipts.
+Installed enabled URI rules are distinguished from effective use when their ZEN
+profile is disabled. The proposed URL-IP aggregation is visible as one maximum
+per message, separately from the already approved maximum DBL contribution.
+
+Guarded current-source subset: 426 tests, zero skips; actual private Exim ABI/SMTP,
+SpamAssassin discovery, loopback DNS and parser proofs remain green. New root API
+checks cover tenant denial, minimal actor-scoped jobs, stale/forged tokens, explicit
+acknowledgement, pending conflicts, key-free review projection, scoped results and
+revoked authorization. Restore cannot mutate files/services after initial denial.
+Service success in controller/worker tests remains injected. PHP lint/render and
+JavaScript syntax checks pass.
+
+The browser used a localhost source fixture with simulated API responses. It
+verified Prepare, disabled Apply before acknowledgement, explicit failure without
+retry, a subsequent deliberate success and Restore preserving the draft. The
+final source review also shows disabled-profile URI rules accurately. This is UI
+behavior evidence, not actual installed service activation or native theme proof.
+No shared service/configuration/package change, public DNS query or live operation
+occurred. Full installed Apply/Restore/SMTP/native UI acceptance remains required,
+along with URI-dependent meta reconciliation, decision contribution presentation,
+per-list passive mail health, bounded applied-record preflight and lifecycle/fresh
+installation defaults/recovery/install/update/uninstall. Goal remains active.

@@ -110,6 +110,9 @@ class Maintenance:
                     result=(manager.apply_content(task['payload']['policy'],expected_revision=task['payload']['revision'])
                             if task['payload'].get('scope')=='content' else manager.apply(task['payload']['policy']))
                     self.store.audit(context, 'spamassassin.applied', 'server', {'revision': result['revision']})
+                elif task['action'] in ('rbl-prepare','rbl-apply','rbl-restore'):
+                    from .rbl_controls import RblControls
+                    result=RblControls(self.settings,self.store,self.hestia).run_transition(context,task['action'],task['payload'])
                 elif task['action']=='rbl-legacy-save':
                     from .rbl_controls import RblControls
                     result=RblControls(self.settings,self.store,self.hestia).apply_legacy(context,task['payload']['policy'],task['payload']['revision'])

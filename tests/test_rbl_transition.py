@@ -56,6 +56,13 @@ class TransitionTests(unittest.TestCase):
         with self.assertRaises(AccessDenied):self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],authorize=revoked)
         self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists());self.controller.runtime.suspend.assert_not_called()
 
+    def test_restore_authorization_is_required_before_any_file_or_service_mutation(self):
+        self.apply(self.prepare());before=self.controller.config.read_bytes();self.controller.actions.clear()
+        def revoked():raise AccessDenied('Administrator identity changed')
+        with self.assertRaises(AccessDenied):self.controller.restore(authorize=revoked)
+        self.assertEqual(before,self.controller.config.read_bytes());self.assertEqual([],self.controller.actions)
+        self.controller.runtime.retire.assert_not_called()
+
     def test_uri_baseline_survives_owned_dns_denies_without_resetting_admin_opt_outs(self):
         from clamshield.rbl_uri_rules import UriRules
         from test_rbl_inventory import catalog,rule

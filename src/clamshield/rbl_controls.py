@@ -1,5 +1,7 @@
 """Administrator-only application operations; no implicit runtime activation."""
 from copy import deepcopy
+import json
+import re
 import time
 
 from .errors import AccessDenied,ClamShieldError,Conflict
@@ -8,6 +10,9 @@ from .rbl_info import catalog,controls,public_zone
 from .rbl_inventory import collect,proposal
 from .rbl_runtime import RblRuntime
 from .rbl_settings import RblSettings
+from .rbl_transition import RblTransition
+
+TRANSITIONS=('rbl-prepare','rbl-apply','rbl-restore')
 from .spamassassin import SpamAssassinControls,DEFAULTS,validate
 
 
@@ -34,7 +39,8 @@ class RblControls:
         result=dict(draft=draft,catalog=[row|dict(control_source=controls(row['id'])[2]) for row in catalog()],
             runtime=self.runtime.status(),applied_policy=deepcopy(applied['record']['policy']) if applied and applied['state']=='active' else None,
             access=self.access.status(draft['revision'] if draft else None),legacy=self.legacy(),
-            activation_available=False,activation_note='Activation of the new RBL setup is not available in this version. Existing mail settings remain active.')
+            transition=self.transition_status(context),activation_available=True,
+            activation_note='Prepare a review of the saved draft, then apply it explicitly. Saving or preparing does not change running mail settings.')
         self.authorize(context);return result
 
     def create(self,context):
@@ -117,3 +123,77 @@ class RblControls:
         manager=SpamAssassinControls(self.settings);current=manager.configured(allow_legacy=True)
         if revision!=(current['revision'] if current else ''):raise Conflict('SpamAssassin settings changed after queuing; reload and save again')
         return manager.apply(self.legacy_policy(current,policy),expected_revision=revision)
+
+    def administrator(self,context):
+        self.authorize(context)
+        live=self.hestia.authorize(context['actor'],context['actor'])
+        if not live['admin']:raise AccessDenied('Administrator access required')
+        return live
+
+    @staticmethod
+    def reviewer(context):return dict(actor=context['actor'],identity=context['identity'])
+
+    def transition_status(self,context):
+        context=self.administrator(context)
+        with self.audit.connection() as db:
+            pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore') AND status IN ('queued','running') LIMIT 1").fetchone()
+            row=db.execute("SELECT id,action,status,error,result FROM maintenance WHERE owner=? AND identity=? AND action IN ('rbl-prepare','rbl-apply','rbl-restore') ORDER BY created DESC,id DESC LIMIT 1",self.audit.scope(context)).fetchone()
+        latest=dict(row) if row else None
+        if latest:latest['result']=json.loads(latest['result']) if latest['result'] else None
+        review=self.review(context)
+        self.authorize(context)
+        return dict(pending=bool(pending),latest=latest,review=review)
+
+    def review(self,context):
+        """Only validated key-free projections leave the private journal."""
+        from .rbl_native import NativePolicy
+        from .rbl_runtime import replays,uri_plans
+        value=RblTransition(self.settings).read()
+        if (not value or value['phase']!='prepared' or value['state'] not in ('prepared','active') or
+                value.get('reviewer')!=self.reviewer(context)):return None
+        draft=self.store.read();plan=value['plan'];token=value.get('token')
+        if not draft or draft['revision']!=plan['revision']:return None
+        if not isinstance(token,str) or not re.fullmatch('[a-f0-9]{32}',token):raise Conflict('Invalid RBL review token')
+        replay=replays(plan.get('replay'));uri=uri_plans(plan.get('uri'))
+        if replay is None or uri is None:raise Conflict('Prepare a current RBL review before applying')
+        result=dict(review_token=token,revision=draft['revision'],policy=draft['policy'],
+            native_policy=NativePolicy(plan['native_policy']).plan,
+            replay={scope:row.plan for scope,row in replay.items()},uri={scope:row.plan for scope,row in uri.items()})
+        if len(json.dumps(result,allow_nan=False).encode())>196608:raise Conflict('RBL review exceeds the presentation limit')
+        return result
+
+    def queue_transition(self,context,action,revision=None,token=None,acknowledged=False):
+        context=self.administrator(context)
+        if action not in TRANSITIONS:raise ClamShieldError('Unsupported RBL transition')
+        if action!='rbl-restore':self.store.snapshot(expected_revision=revision)
+        if action=='rbl-apply':
+            if acknowledged is not True:raise ClamShieldError('Review and acknowledge the proposed RBL setup before applying')
+            reviewed=self.review(context)
+            if not reviewed or token!=reviewed['review_token'] or revision!=reviewed['revision']:
+                raise Conflict('Prepare and review the current RBL setup before applying')
+        payload={} if action=='rbl-restore' else dict(revision=revision)
+        if action=='rbl-apply':payload['review_token']=token
+        with RblTransition(self.settings).locked():
+            self.authorize(context)
+            with self.audit.connection() as db:
+                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore') AND status IN ('queued','running') LIMIT 1").fetchone()
+            if pending:raise Conflict('An RBL operation is already queued or running; refresh its status')
+            task=self.audit.enqueue_task(context,action,payload)
+        return dict(task_id=task,queued=True,applied=False)
+
+    def run_transition(self,context,action,payload):
+        # Maintenance supplies its original, generation-bound account context.
+        self.authorize(context)
+        if context['actor']!=context['owner']:raise AccessDenied('RBL jobs require the administrator account scope')
+        controller=RblTransition(self.settings);authorize=lambda:self.authorize(context)
+        if action=='rbl-prepare':
+            controller.prepare(expected_revision=payload['revision'],reviewer=self.reviewer(context))
+            authorize();review=self.review(context)
+            if review is None:raise Conflict('RBL review changed during preparation; inspect the current status')
+            return dict(prepared=True,revision=review['revision'],applied=False)
+        if action=='rbl-apply':
+            result=controller.apply(expected_revision=payload['revision'],review_token=payload['review_token'],
+                reviewer=self.reviewer(context),authorize=authorize)
+            return {key:result[key] for key in ('state','verified','revision','applied_at','unchanged') if key in result}
+        if action=='rbl-restore':return controller.restore(authorize=authorize)
+        raise ClamShieldError('Unsupported RBL transition')

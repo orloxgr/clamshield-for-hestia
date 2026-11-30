@@ -15,6 +15,7 @@ if (!$data['context']['admin']) return; ?>
 <button class="button" type="submit">Save RBL settings</button>
 <p id="cs-rbl-save-status" role="status" aria-live="polite"></p>
 </form>
+<div id="cs-rbl-transition" aria-live="polite"></div>
 <details><summary class="button cs-disclosure"><i class="fas fa-caret-right cs-disclosure-icon" aria-hidden="true"></i>Migration review</summary>
 <button class="button" type="button" id="cs-rbl-review-refresh">Inspect current migration</button>
 <button class="button" type="button" id="cs-rbl-key-review" hidden>Find installed provider keys</button>

@@ -50,10 +50,13 @@ class Application:
 
     def _dispatch(self,request,context):
         action=request.get('action','dashboard')
-        if action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt'):
+        if action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt','rbl-transition-status','rbl-prepare','rbl-apply','rbl-restore'):
             if not context['admin']:raise AccessDenied('Administrator access required')
             from .rbl_controls import RblControls
             controls=RblControls(self.settings,self.store,self.hestia)
+            if action=='rbl-transition-status':return controls.transition_status(context)
+            if action in ('rbl-prepare','rbl-apply','rbl-restore'):
+                return controls.queue_transition(context,action,request.get('revision'),request.get('review_token'),request.get('acknowledged'))
             if action=='rbl-status':return controls.status(context)
             if action=='rbl-draft-create':return controls.create(context)
             if action=='rbl-diagnostics':return controls.diagnostics(context)

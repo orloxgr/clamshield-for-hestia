@@ -458,14 +458,18 @@ class RblTransition:
                 return applied
             except Exception as exc:self.failed(value,exc);raise
 
-    def restore(self):
+    def restore(self,*,authorize=None):
         """Explicitly return to current native derivation; do not replay old code."""
+        if authorize is not None and not callable(authorize):raise EngineError('Invalid RBL authorization callback')
+        authorize=authorize or (lambda:None)
         with self.control():
+            authorize()
             value=self.read()
             if value is None or value['state']=='restored':return dict(restored=False)
             if value.get('action')=='restore' and value['phase'].endswith('-intent'):
                 raise Conflict('The previous restore service action is uncertain; inspect it before recovery, no retry was attempted')
             self.reconcile_pending(value);self.consistent(value)
+            authorize()
             if (value['state']=='prepared' and value['phase']=='prepared' and
                     all(value['expected'][str(path)] is None for path in (self.config,self.plugin)) and
                     self.runtime.status().get('state') in ('not-applied','restored')):
@@ -477,10 +481,12 @@ class RblTransition:
             try:
                 # Render current native input, preserving later native changes.
                 policy=acl.candidate()['content']
-                baseline=value['baseline_policy'];self.put(value,self.policy,policy,baseline['mode'],baseline['gid'])
+                authorize();baseline=value['baseline_policy'];self.put(value,self.policy,policy,baseline['mode'],baseline['gid'])
                 self.put(value,self.config,None,0o640,0);self.put(value,self.plugin,None,0o644,0)
-                for kind in ('native','owned'):self.restart(value,kind,services[kind])
-                self.reload_exim(value,services['exim'])
+                for kind in ('native','owned'):
+                    authorize();self.restart(value,kind,services[kind])
+                authorize();self.reload_exim(value,services['exim'])
+                authorize()
                 self.runtime.retire()
                 value.update(state='restored',phase='complete');value.pop('token',None);self.save(value)
                 return dict(restored=True)
