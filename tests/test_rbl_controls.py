@@ -49,6 +49,20 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(3.123,first['draft']['policy']['lists']['psbl']['scores']['spam'])
         self.assertFalse(any(row['enabled'] for row in first['draft']['policy']['lists'].values()))
 
+    def test_fresh_installation_api_selects_only_psbl_and_save_supersedes_automatic_setup(self):
+        from clamshield.rbl_defaults import RblDefaults
+        gate=self.settings.state/'install-pending.json';gate.write_text(json.dumps(dict(owner='clamshield',schema=1)));gate.chmod(0o600)
+        with patch('clamshield.rbl_runtime.RblRuntime.required',return_value=False):
+            RblDefaults(self.settings).initialize(existing=False)
+        gate.unlink();inventory=dict(owned=dict(lists={'psbl':dict(category_scores={'spam':[0,3.123,0,3.123]})}))
+        with patch('clamshield.rbl_controls.collect',return_value=inventory):created=self.request('rbl-draft-create')
+        self.assertEqual(['psbl'],[name for name,row in created['draft']['policy']['lists'].items() if row['enabled']])
+        self.assertEqual(3.123,created['draft']['policy']['lists']['psbl']['scores']['spam'])
+        self.assertEqual('pending',RblDefaults(self.settings).status()['state'])
+        saved=self.request('rbl-save',policy=policy('spamcop'),revision=created['draft']['revision'])
+        self.assertEqual('cancelled',RblDefaults(self.settings).once()['state'])
+        self.assertEqual(saved['draft'],RblSettings(self.settings).read())
+
     def test_administrator_recreation_during_inventory_cannot_initialize_a_draft(self):
         def replaced(*args,**kwargs):self.ids['admin']='replacement';return dict(owned={})
         with patch('clamshield.rbl_controls.collect',side_effect=replaced):

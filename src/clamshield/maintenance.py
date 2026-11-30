@@ -24,6 +24,25 @@ class Maintenance:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'busy': True}
+            from .rbl_defaults import RblDefaults
+            try:
+                defaults=RblDefaults(self.settings);manual=False
+                if defaults.status()['state'] in ('waiting-mail','pending','attempting'):
+                    with self.store.connection() as db:
+                        manual=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
+                initialized=defaults.once(manual_pending=bool(manual))
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):
+                self.store.notify('@admin','','maintenance.failed','rbl-initialization',
+                    {'message':'New-installation RBL initialization state needs review'},'rbl-initialization-invalid-state')
+                initialized=None
+            if initialized and initialized.get('worked'):
+                context=dict(actor='clamshield-maintenance',owner='@admin',identity='')
+                self.store.audit(context,'rbl.initialization_'+initialized['state'],'rbl-initialization',
+                    {key:initialized[key] for key in ('state','revision','reason')})
+                if initialized['state']=='review':
+                    self.store.notify('@admin','','maintenance.failed','rbl-initialization',{'message':initialized['message']},
+                        'rbl-initialization:'+str(initialized['requested']))
+                return dict(worked=True,rbl_initialization=initialized['state'])
             from .rbl_verification import RblVerification
             try:verification=RblVerification(self.settings).once()
             except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):

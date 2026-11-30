@@ -42,6 +42,8 @@ class RblControls:
             transition=self.transition_status(context),activation_available=True,
             activation_note='Prepare a review of the saved draft, then apply it explicitly. Saving or preparing does not change running mail settings.')
         from .rbl_mail_health import RblMailHealth
+        from .rbl_defaults import RblDefaults
+        result['initialization']=RblDefaults(self.settings).status()
         result['mail_observations']=RblMailHealth(self.audit,self.hestia).status(context,
             applied['revision'] if applied and applied['state']=='active' else None)
         self.authorize(context);return result
@@ -52,7 +54,13 @@ class RblControls:
         inventory=collect(self.settings,deadline=time.monotonic()+35);self.authorize(context)
         # Existing installations are never assigned fresh-install defaults by a
         # page visit or update. Installer initialization has its separate path.
-        draft=self.store.initialize(proposal(inventory['owned'],fresh=False))
+        from .rbl_defaults import RblDefaults
+        defaults=RblDefaults(self.settings)
+        if defaults.fresh():
+            initialized=defaults.initialize_draft(proposal(inventory['owned'],fresh=True))
+            if not initialized['created']:return initialized
+            draft=initialized['draft']
+        else:draft=self.store.initialize(proposal(inventory['owned'],fresh=False))
         self.audit.audit(context,'rbl.draft_created','server',{'revision':draft['revision']})
         return dict(draft=draft,inventory=inventory,created=True)
 

@@ -532,6 +532,19 @@ that reviewed setup is a separate explicit action; saving or adopting a key does
 not activate it. Installed lifecycle acceptance is still required before treating
 the new setup as release-ready.
 
+Only a genuinely new installation records first-mail PSBL defaults. Retained
+installation metadata, history, existing RBL choices or owned RBL state classify
+the server as existing; updates and reinstallations do not opt it in or reset it.
+Once mail integration and both spam scanners are ready, maintenance prepares a
+PSBL-only profile using the installed category scores, runs its positive/negative
+access controls and invokes the normal reviewed transition once. Other lists stay
+disabled; this does not supply or activate a provider key. A draft prepared from
+RBLs before first mail activation uses the same preset. Saving changes or queuing
+an explicit RBL operation supersedes automatic defaults. Failure or interruption
+stops automatic attempts and leaves a visible review message; mail integration
+remains enabled. Continue with Test access, Prepare review and explicit Apply
+(or Restore a stopped transition) after reviewing the failure.
+
 After owned native ACL regeneration, runtime verification uses the previously
 applied selection and keys, keeping a newer saved draft unchanged. It waits for
 existing mail/scanner service transitions before starting one local verification

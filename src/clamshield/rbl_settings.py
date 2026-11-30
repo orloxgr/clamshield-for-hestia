@@ -17,7 +17,7 @@ from .rbl_policy import KEY_PROVIDERS, validate, validate_keys
 
 
 LIMIT = 65536
-PRIVATE_LIMITS={'rbl-settings.json':LIMIT,'rbl-applied.json':LIMIT,'rbl-transition.json':262144,'rbl-access.json':LIMIT,'rbl-key-review.json':LIMIT,'rbl-verification.json':LIMIT}
+PRIVATE_LIMITS={'rbl-settings.json':LIMIT,'rbl-applied.json':LIMIT,'rbl-transition.json':262144,'rbl-access.json':LIMIT,'rbl-key-review.json':LIMIT,'rbl-verification.json':LIMIT,'rbl-initialization.json':4096}
 
 
 def validate_record(record):

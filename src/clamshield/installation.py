@@ -342,6 +342,17 @@ class Installation:
         from .rbl_upgrade import RblUpgrade
         return RblUpgrade(self.settings,release/'tools/rbl-subjects.pm').run()
 
+    def initialize_rbl(self,*,existing):
+        from .rbl_defaults import RblDefaults
+        return RblDefaults(self.settings).initialize(existing=existing)
+
+    def retained_installation(self):
+        """Code removal alone must never re-enable new-installation defaults."""
+        paths=(self.target,self.manifest,self.settings.database,self.at('/etc/clamshield'),self.at('/opt/clamshield-mail'),
+            *(self.settings.state/name for name in ('providers.json','mail-integration.json','mail-integration-owner.json',
+                'mail-integration-journal.json','rbl-settings.json','rbl-applied.json','rbl-transition.json')))
+        return any(path.exists() or path.is_symlink() for path in paths)
+
     def inventory(self,*,allow_legacy=False):
         value=self.read(self.manifest)
         required=set(map(str,self.files()))-{str(self.at('/etc/apparmor.d')/name) for name in PROFILES}

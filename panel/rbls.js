@@ -146,6 +146,7 @@
  function renderTransition(){
   const target=$('cs-rbl-transition');target.replaceChildren();if(!state?.activation_available)return;
   target.append(node('h3','Review and apply'));
+  if(state.initialization?.state!=='not-recorded'&&state.initialization?.message)paragraph(target,state.initialization.message);
   const current=state.transition||{},task=current.latest;
   const verification=current.verification;
   if(verification&&verification.state!=='not-requested'){

@@ -165,7 +165,9 @@ def install(args,lifecycle):
     target = Path('/opt/clamshield')
     existing = target.exists() or target.is_symlink()
     from clamshield.providers import Providers
-    Providers(lifecycle.settings).initialize(existing=existing or lifecycle.settings.database.exists() or lifecycle.manifest.exists())
+    retained=lifecycle.retained_installation()
+    lifecycle.initialize_rbl(existing=retained)
+    Providers(lifecycle.settings).initialize(existing=retained)
     if target.exists() or target.is_symlink():
         if not target.is_symlink() or target.resolve().parent != releases:
             raise RuntimeError('Refusing an unmanaged installation')
@@ -267,7 +269,7 @@ def install(args,lifecycle):
     website = ('Ready; saved Start choice verified' if ready else
                'Saved Stop choice retained' if policy is not None and not policy['enabled'] else
                'Configure scanning data and start from the panel')
-    return {'installed': True, 'mode': 'Update / reinstall' if existing else 'New installation',
+    return {'installed': True, 'mode': 'Update / reinstall' if retained else 'New installation',
             'route': '/plugins/clamshield/', 'code_generation': release.name,
             'hestia_files_modified': False, 'native_clamav_conffile_managed': True, 'dependencies_installed': packages,
             'php_templates_checked': len(templates), 'timers_enabled': 4,
