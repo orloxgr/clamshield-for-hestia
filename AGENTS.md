@@ -94,8 +94,9 @@ when the user says that the conversation is discussion only.
   links may lead here. Keep general SpamAssassin thresholds/settings separate.
 - Each provider has one accordion containing its lists, Enable/Disable controls,
   shared credential, connection test, category scores, priority, access requirements
-  and actionable errors. A common DNS accordion is first. Outside accordions show
-  only the Save/Refresh bar and its result; no migration panels, raw SpamAssassin
+  and actionable errors. The 2026-12-01 removal supersedes the shared DNS accordion:
+  show resolver details only with failed provider connection diagnostics. Outside
+  accordions show only the Save/Refresh bar and its result; no migration panels, raw SpamAssassin
   expressions or passive observations. Keep passive results in Review -> RBLs.
 - Include only the confirmed public or key-based connection modes documented in
   `docs/RBL-PROVIDERS.md`. A documented connection is not an implemented adapter,

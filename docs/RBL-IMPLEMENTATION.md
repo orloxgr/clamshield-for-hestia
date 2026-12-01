@@ -30,8 +30,9 @@ This is source-fixture acceptance, not deployment or installed SMTP acceptance
 of this correction. The investigated production server was not changed.
 
 The provider UI and installation workflow supersede the earlier explicit
-Prepare/Apply/Restore presentation below. Settings -> RBLs contains a DNS
-accordion followed by one accordion per provider. Keys, connection tests, scores,
+Prepare/Apply/Restore presentation below. Settings -> RBLs contains one accordion
+per provider. The later 2026-12-01 request removes the informational DNS accordion;
+resolver details appear only with a failed provider connection. Keys, connection tests, scores,
 priorities, access requirements and errors stay inside their provider. A single
 Save changes queues connection validation and application. It reports saved,
 queued, applied or failed distinctly and never retries a failed operation.

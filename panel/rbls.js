@@ -26,7 +26,8 @@
   if(item.state==='passed')return 'Connection works · '+date(item.finished)+(item.fresh?'':' · Test expired');
   if(item.state==='testing')return 'Connection test did not finish. Refresh before testing again.';
   const denied=Object.values(item.observations||{}).some(row=>row.reason==='provider-access-error'||row.state==='blocked');
-  return (denied?'Provider denied access. Check your key, subscription and DNS resolver.':item.reason==='dns-unavailable'?'DNS lookup failed. Check the server resolver.':'Connection test failed. Check provider access and try Test connection.')+' · '+date(item.finished);
+  const resolver=(state.dns?.servers||[]).join(', ');
+  return (denied?'Provider denied access. Check your key, subscription and DNS resolver.':item.reason==='dns-unavailable'?'DNS lookup failed. Check the server resolver.':'Connection test failed. Check provider access and try Test connection.')+(resolver?' DNS resolver: '+resolver+'.':'')+' · '+date(item.finished);
  }
  function link(parent,text,url){if(!url)return;const a=node('a',text,{href:url,target:'_blank',rel:'noopener noreferrer'});parent.append(a,document.createTextNode(' '));}
  function values(){const policy=structuredClone(state.draft.policy),credentials={};
@@ -46,13 +47,7 @@
  }
  function render(){
   const target=$('cs-rbl-providers'),opened=new Set([...target.querySelectorAll('details[data-provider][open]')].map(row=>row.dataset.provider));target.replaceChildren();dirty=false;
-  const dns=disclosure('DNS');dns.dataset.provider='dns';dns.open=opened.has('dns');
-  paragraph(dns,state.dns?.available?'Uses the server DNS resolver: '+(state.dns.servers||[]).join(', '):'The server DNS resolver is unavailable. Check the server DNS configuration.');
-  paragraph(dns,'All lists use this resolver. Provider connection tests run through the same resolver as email checks.');
-  if(state.installation?.state==='attention'&&!state.runtime?.verified)paragraph(dns,'Some RBL settings could not be applied during installation. Complete the provider settings below and save. Existing mail handling remains in place.');
-  if(state.runtime?.state==='review')paragraph(dns,'Running RBL checks need attention. Saved settings are not confirmed active. Email delivery continues when a check is unavailable.');
-  const dnsLinks=node('p');link(dnsLinks,'Review RBL results','#review/rbl-review');dns.append(dnsLinks);target.append(dns);
-  if(!state.draft){paragraph(dns,'Provider settings could not be read. Refresh or run the normal installer.');controls();return;}
+  if(!state.draft){controls();return;}
   const draft=state.draft;
   for(const provider of providers){
    const catalog=state.catalog.filter(info=>info.provider===provider);if(!catalog.length)continue;
@@ -91,8 +86,10 @@
  async function load(){message('Reading settings…');state=await request('rbl-status');
   if(!state.draft){await request('rbl-draft-create');state=await request('rbl-status');}
   loaded=true;render();const task=state.transition?.latest;
-  message(state.transition?.pending?'Settings are being applied…':task?.action==='rbl-configure'&&task.status==='failed'?'Settings saved, but not applied: '+(task.error||'Check provider settings.'):
-   state.runtime?.verified&&state.runtime.revision===state.draft?.revision?'Settings are applied.':'');
+  message(!state.draft?'Provider settings could not be read. Refresh or run the normal installer.':state.transition?.pending?'Settings are being applied…':task?.action==='rbl-configure'&&task.status==='failed'?'Settings saved, but not applied: '+(task.error||'Check provider settings.'):
+   state.runtime?.state==='review'?'Running RBL checks need attention. Saved settings are not confirmed active. Email delivery continues when a check is unavailable.':
+   state.runtime?.verified&&state.runtime.revision===state.draft?.revision?'Settings are applied.':
+   state.installation?.state==='attention'&&!state.runtime?.verified?'Some RBL settings could not be applied during installation. Complete the provider settings below and save. Existing mail handling remains in place.':'');
  }
  async function follow(taskId){
   const deadline=Date.now()+90000;

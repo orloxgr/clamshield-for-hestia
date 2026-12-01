@@ -18,15 +18,20 @@ function fixture(options={}){
  return {w,state,requests,get submitted(){return submitted;},close:()=>w.close()};
 }
 
-test('settings show DNS first, provider keys within their accordions and no migration or observations',async()=>{
+test('settings show only provider accordions with DNS diagnostics confined to failed connections',async()=>{
  const f=fixture();try{await settle();const d=f.w.document,container=d.getElementById('cs-rbl-providers');
-  assert.deepEqual([...container.children].map(row=>row.dataset.provider),['dns','spamrats','spamhaus','psbl']);
+  assert.deepEqual([...container.children].map(row=>row.dataset.provider),['spamrats','spamhaus','psbl']);
   for(const name of ['spamrats','spamhaus'])assert.equal(container.querySelector('[data-key="'+name+'"]').closest('[data-provider]').dataset.provider,name);
   assert.equal(d.querySelector('[data-rbl-list="spamrats-spam"]').closest('[data-provider]').dataset.provider,'spamrats');
   assert.equal(d.querySelector('[data-rbl-list="spamhaus-dbl"]').closest('[data-provider]').dataset.provider,'spamhaus');
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/Migration|New RBL setup|Native SpamAssassin|observations|Restore|Prepare/);
   assert.equal(d.getElementById('cs-rbl-save').closest('details'),null);
   assert.ok([...container.children].every(row=>row.tagName==='DETAILS'&&!row.open));
+  assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/127\.0\.0\.53|Uses the server DNS|All lists use this resolver/);
+  f.state.access.psbl={state:'failed',reason:'dns-unavailable',finished:1,observations:{}};
+  d.getElementById('cs-rbl-refresh').click();await settle();
+  assert.match(d.querySelector('[data-rbl-list="psbl"]').textContent,/DNS lookup failed.*DNS resolver: 127\.0\.0\.53/);
+  assert.equal(container.querySelector('[data-provider="dns"]'),null);
  }finally{f.close();}
 });
 

@@ -6,6 +6,8 @@
   control. Keep strict reply-code validation for actual mail and failed-access gates.
 - Correct SpamRATS NoPtr and Mailspike BL/WL access controls without changing mail
   scoring; record DNS SERVFAIL and other reply errors as failed connection tests.
+- Remove the informational DNS accordion from RBL settings; show resolver details
+  only with a failed provider connection.
 - Retain only one active ClamAV signature generation, safely reclaim obsolete
   owned data and remove signature rollback controls. Compact the provenance
   catalog without dropping source associations or separate website/mail choices.
