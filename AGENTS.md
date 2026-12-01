@@ -73,6 +73,14 @@ when the user says that the conversation is discussion only.
 - Scanner/broker outages, DNS errors, timeouts, update windows, capacity and missing
   databases must not prevent native delivery due to a ClamShield check failure.
   Preserve exactly-once custody/delivery and mark the check incomplete, not clean.
+- Do not impose independent hardcoded timeouts on mail scanning, RBL/DNS checks
+  or the ClamShield broker/adapter. Honor the existing native resolver/engine/MTA
+  configuration and explicit administrator settings; do not silently shorten them
+  with per-query or per-stage budgets. A ClamShield adapter's own timeout is not a
+  native Exim timeout. Do not copy native defaults into new fixed constants or
+  disable native safeguards. Any required native-limit coordination must preserve
+  delivery and exactly-once custody and be verified in the guarded lab. The
+  2026-12-01 decision supersedes earlier ClamShield-specific mail time budgets.
 - DNSBL access denials, invalid keys, quotas, DNS failures and administrative
   notices contribute zero spam points. Interpret provider-specific reply codes;
   an arbitrary DNS answer is not a listing.
@@ -133,7 +141,8 @@ when the user says that the conversation is discussion only.
   all records in a provider's reply before selecting its single contribution;
   first-match between providers does not mean ignoring later records in one reply.
 - Protect stored keys, mask them in UI/reports and redact keyed DNS names from
-  logs/evidence. Bound query count and duration; respect DNS TTL and provider terms.
+  logs/evidence. Bound query count, honor native/admin timeout policy, and respect
+  DNS TTL and provider terms; do not introduce separate RBL time limits.
 - Activation requires meaningful positive/negative access controls where published,
   exact response-code handling and actual guarded-lab proof. Verify that a later
   provider receives no query after a positive, negative/error advances correctly,
