@@ -2,6 +2,8 @@
 
 ## 1.15.1
 
+- Fix SpamRATS Spam connection validation by using its category-specific positive
+  control. Keep strict reply-code validation for actual mail and failed-access gates.
 - Retain only one active ClamAV signature generation, safely reclaim obsolete
   owned data and remove signature rollback controls. Compact the provenance
   catalog without dropping source associations or separate website/mail choices.

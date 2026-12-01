@@ -1,5 +1,15 @@
 # Current operator workflow — 2026-12-01
 
+SpamRATS Spam connection-test correction: use the RFC5782 category-specific
+positive subject 127.0.0.38, requiring exactly 127.0.0.38, with the existing
+negative subject 127.0.0.1. A read-only installed-resolver check confirmed these
+responses; the generic positive subject returned both 127.0.0.2 and 127.0.0.38
+and was rejected by the former test. Real-message reply decoding remains strict.
+The correction passes 1,663 guarded Linux source tests, including actual UDP
+control queries, activation gating and rejection of extra/administrative codes.
+This is source-fixture acceptance, not deployment or installed SMTP acceptance
+of this correction. The investigated production server was not changed.
+
 The provider UI and installation workflow supersede the earlier explicit
 Prepare/Apply/Restore presentation below. Settings -> RBLs contains a DNS
 accordion followed by one accordion per provider. Keys, connection tests, scores,

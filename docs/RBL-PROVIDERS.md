@@ -25,14 +25,16 @@ The compact core is SpamRATS, Spamhaus ZEN/DBL and DNSWL. Public alternatives
 below are optional, not an instruction to enable all providers. The user approved
 PSBL-only fresh-install defaults, preserved installed category scores and SpamRATS
 Spam +2, and the initial IP-list priority recorded in `RBL-IMPLEMENTATION.md`.
-Activation is explicit on existing installations; saving a draft does not apply it.
+The normal installer performs the one-time setup conversion. Save changes validates
+connections and applies the saved selection; failures leave the applied selection intact.
+There is no user-facing migration or Restore operation.
 
-Settings/RBLs, bounded access tests and verified Apply/Restore are implemented.
+Settings/RBLs and bounded access tests are implemented.
 Configured keys and a selected checkbox do not establish runtime activation.
 Test controls use the operator's
 published values where available and otherwise the informational
 [RFC5782 test contract](https://www.rfc-editor.org/rfc/rfc5782.html#section-5).
-IPv4 controls are127.0.0.2 (positive) and127.0.0.1 (negative). IPv6-capable lists
+Generic IPv4 controls are 127.0.0.2 (positive) and 127.0.0.1 (negative). IPv6-capable lists
 also use their mapped IPv6 equivalents. Nonconforming/absent controls do not pass.
 DBL's operator documents dbltest.com as listed and example.com as never listed;
 the DQS connection uses these same subjects with its documented keyed zone.
@@ -68,6 +70,16 @@ RATS-All mixes categories including Auth and is not included in the initial mode
 The published Dyna controls are reversed `127.0.0.36` returning `127.0.0.36`, and
 reversed `127.0.0.1` returning NXDOMAIN. Confirm controls for every implemented
 dataset from its current provider instructions; never treat any A reply as a hit.
+
+Spam uses the RFC5782 category-specific positive subject `127.0.0.38`, requiring
+exactly `127.0.0.38`, and negative subject `127.0.0.1`, requiring NXDOMAIN.
+A read-only resolver check on 2026-12-01 observed both controls successfully with
+an installed authorized key. The generic positive subject `127.0.0.2` returned
+both `127.0.0.2` and `127.0.0.38`; the previous connection test incorrectly rejected
+that result using the strict real-message decoder. The category-specific control
+avoids that ambiguity without accepting unknown codes for actual mail. This Spam
+control follows the RFC pattern and observed response; it is not claimed to be an
+explicitly published SpamRATS Spam test instruction or proof of entitlement.
 
 Sources: [usage and category codes](https://www.spamrats.com/lists.php),
 [terms](https://www.spamrats.com/tos.php),

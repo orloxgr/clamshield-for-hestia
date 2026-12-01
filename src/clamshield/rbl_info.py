@@ -50,6 +50,9 @@ def controls(identifier):
     invents a positive control or proves licensing/availability for other queries.
     """
     if identifier=='spamhaus-dbl':return ('dbltest.com','example.com',DBL,('127.0.1.2',))
+    # The generic .2 control can include both .2 and .38. Use the RFC5782
+    # category-specific control without relaxing real-message reply decoding.
+    if identifier=='spamrats-spam':return ('127.0.0.38','127.0.0.1',RFC,('127.0.0.38',))
     if identifier=='spamrats-dyna':return ('127.0.0.36','127.0.0.1',RATS,('127.0.0.36',))
     if identifier=='dnswl':return ('127.0.0.2','127.0.0.1',INFO['dnswl']['guidance'],('127.0.10.0',))
     return ('127.0.0.2','127.0.0.1',RFC,None)

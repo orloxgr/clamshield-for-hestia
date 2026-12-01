@@ -13,6 +13,7 @@ from clamshield.rbl_access import RblAccess,checked,FILE,VALID_FOR
 from clamshield.rbl_info import catalog,controls,RFC
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_dns import DnsError
+from clamshield.rbl_catalog import decode
 from test_rbl import DnsFixture,reply
 from test_rbl_decision import policy
 
@@ -84,6 +85,35 @@ class AccessTests(unittest.TestCase):
             with self.assertRaises(ClamShieldError):self.run_test('spamrats-spam')
             with self.assertRaises(ClamShieldError):self.run_test('custom.example')
             resolver.assert_not_called()
+
+    def test_spamrats_spam_uses_exact_category_control_with_real_udp_queries(self):
+        self.saved=self.store.save(policy('spamrats-spam'),expected_revision=self.saved['revision'],credentials={'spamrats':'fixture-secret'})
+        def handler(data,name,*_):
+            if name.startswith('1.0.0.127.'):return reply(data,rcode=3)
+            if name.startswith('38.0.0.127.'):return reply(data,['127.0.0.38'])
+            if name.startswith('2.0.0.127.'):return reply(data,['127.0.0.2','127.0.0.38'])
+            raise AssertionError('Unexpected control subject')
+        with (DnsFixture(handler) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+            result=self.run_test('spamrats-spam')
+            self.assertEqual('passed',result['state']);self.assertTrue(result['current'])
+            self.assertEqual(2,result['queries'])
+            self.assertEqual(['38.0.0.127.fixture-secret.spam.spamrats.com','1.0.0.127.fixture-secret.spam.spamrats.com'],[name for _,name in dns.events])
+            with self.store.locked() as directory:record=self.store._read(directory)
+            self.access.require(record,resolver=dns.resolver())
+        self.assertNotIn('fixture-secret',json.dumps(result))
+        self.assertEqual('invalid',decode('spamrats-spam',['127.0.0.2','127.0.0.38'])['state'])
+
+    def test_spamrats_category_control_rejects_extra_or_unrecognized_records(self):
+        self.saved=self.store.save(policy('spamrats-spam'),expected_revision=self.saved['revision'],credentials={'spamrats':'fixture-secret'})
+        for codes in (['127.0.0.2','127.0.0.38'],['127.0.0.38','127.255.255.254'],['127.0.0.99']):
+            with self.subTest(codes=codes):
+                with self.store.locked() as directory:self.store._write_json(directory,FILE,dict(owner='clamshield',schema=1,lists={}))
+                with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,codes)) as dns,
+                        patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+                    result=self.run_test('spamrats-spam')
+                    self.assertEqual('failed',result['state']);self.assertEqual('positive-control-failed',result['reason'])
+                    with self.store.locked() as directory:record=self.store._read(directory)
+                    with self.assertRaises(ClamShieldError):self.access.require(record,resolver=dns.resolver())
 
     def test_ipv6_capable_list_checks_both_mapped_controls(self):
         self.saved=self.store.save(policy('psbl'),expected_revision=self.saved['revision'],credentials={'spamhaus':'fixture-secret'})
