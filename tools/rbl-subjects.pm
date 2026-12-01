@@ -126,11 +126,15 @@ sub hit_rule {
 sub replay {
   my ($pms)=@_;my $conf=$pms->{conf};
   my $plans=$conf->{clamshield_rbl_meta_plans};return undef unless ref($plans) eq 'HASH' && keys(%$plans);
-  my $set=$conf->get_score_set();my $score=$pms->get_score();
-  my $invalid=$pms->{clamshield_rbl_meta_invalid} || !numeric($score,1000000) ||
+  my $set=$conf->get_score_set();my $score=$pms->get_score();my $required=$pms->get_required_score();
+  my $invalid=$pms->{clamshield_rbl_meta_invalid} || !numeric($score,1000000) || !numeric($required,1000000) ||
     !numeric($set,3) || $set<0 || int($set)!=$set;
-  my $result={schema=>1,plans=>[sort keys %$plans],score_set=>$invalid ? 0 : 0+$set,
+  # Use spamd's own formatter, including its non-spam threshold clamp. Exim
+  # truncates this wire value, not the unrounded engine score recorded below.
+  my $wire=$invalid ? 0 : Mail::SpamAssassin::Util::get_tag_value_for_score($score,$required,$pms->is_spam());
+  my $result={schema=>2,plans=>[sort keys %$plans],score_set=>$invalid ? 0 : 0+$set,
     engine_score=>numeric($score,1000000) ? 0+$score : 0,
+    required_score=>numeric($required,1000000) ? 0+$required : 0,native_score_int=>int(($wire+.001)*10),
     complete=>JSON::PP::true,reason=>undef,counts=>{},weights=>{},hits=>{},charges=>{}};
   my $reason=($pms->{rule_errors} || $pms->{deadline_exceeded}) ? 'engine-incomplete' : undef;
   my $ready=$pms->{tests_already_hit};

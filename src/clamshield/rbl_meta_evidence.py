@@ -7,11 +7,33 @@ from copy import deepcopy
 import math
 import re
 
-from .errors import ClamShieldError
+from .errors import ClamShieldError,EngineError
 from .rbl_meta import NAME
 
 DIGEST=re.compile(r'[a-f0-9]{64}')
 REASONS={'engine-incomplete','unready-input','unavailable-rule','invalid-runtime','evidence-limit'}
+
+
+class VerificationError(EngineError):
+    """Fixed diagnostic codes and bounded numeric evidence; never raw DNS data."""
+    def __init__(self,code,**values):
+        super().__init__('RBL verification failed: '+code)
+        self.diagnostic=dict(code=code,**values)
+
+
+def native_metric(score,required):
+    """SA get_tag_value_for_score followed by Exim's spam_score_int conversion."""
+    wire=float(format(score,'.1f'));threshold=float(format(required,'.1f'))
+    if score<required and wire>=threshold:wire=threshold-.1
+    return int((wire+.001)*10)/10
+
+
+def corrected_native_score(correction):
+    evidence=correction['evidence']
+    if evidence['schema']==1:return int((correction['corrected_score']+.001)*10)/10
+    # Preserve the producer's exact wire conversion when no rule changed.
+    if correction['adjustment']==0:return evidence['native_score_int']/10
+    return native_metric(correction['corrected_score'],evidence['required_score'])
 
 
 def _names(value,maximum):
@@ -52,14 +74,19 @@ def _keys(value,maximum):
 
 
 def validate(value):
-    if (not isinstance(value,dict) or set(value)!={'schema','plans','score_set','complete','reason',
-            'engine_score','counts','weights','hits','charges'} or type(value['schema']) is not int or value['schema']!=1 or
+    if (not isinstance(value,dict) or set(value)-{'required_score','native_score_int'}!={'schema','plans','score_set','complete','reason',
+            'engine_score','counts','weights','hits','charges'} or type(value['schema']) is not int or value['schema'] not in (1,2) or
             not isinstance(value['plans'],list) or not 1<=len(value['plans'])<=2 or
             any(not isinstance(item,str) or not DIGEST.fullmatch(item) for item in value['plans']) or
             value['plans']!=sorted(set(value['plans'])) or type(value['score_set']) is not int or not 0<=value['score_set']<=3 or
             type(value['complete']) is not bool or not _number(value['engine_score']) or
             any(not isinstance(value[key],dict) for key in ('counts','weights','hits','charges'))):
         raise ClamShieldError('Invalid RBL replay evidence')
+    transport={'required_score','native_score_int'}&set(value)
+    if (value['schema']==1 and transport or value['schema']==2 and
+            (transport!={'required_score','native_score_int'} or not _number(value['required_score']) or
+             type(value['native_score_int']) is not int or abs(value['native_score_int'])>10000001)):
+        raise ClamShieldError('Invalid RBL native score evidence')
     counts,weights,hits,charges=(value[key] for key in ('counts','weights','hits','charges'))
     if (not _keys(counts,128) or not _keys(weights,64) or
             set(weights)!=set(hits) or set(weights)!=set(charges) or

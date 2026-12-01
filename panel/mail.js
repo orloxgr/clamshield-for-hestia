@@ -133,14 +133,38 @@
         sa.dns_observations.map(item=>item.zone+': '+({blocked:'Query blocked by provider — 0 points',failed:'DNS query failed — 0 points','response-observed':'DNS response observed'}[item.state]||'Unknown')).join('\n')+'\n':'');
   }
   function rblLabel(detail) {
+    const error=detail.rbl_error;
+    let failure='';
+    if(error){
+      const stages={'native-inputs':'native SpamAssassin score verification','owned-inputs':'ClamShield SpamAssassin score verification',
+        'native-subjects':'native SpamAssassin report','owned-subjects':'ClamShield SpamAssassin report',
+        runtime:'applied RBL configuration',evaluation:'RBL evaluation','owned-correction':'ClamShield dependent-rule correction',
+        'native-correction':'native dependent-rule correction','native-policy':'native RBL policy'};
+      const causes={'engine-score-mismatch':'The reported score differs from the verified engine result.',
+        'rule-weight-mismatch':'A rule score differs from the applied configuration.',
+        'input-mismatch':'The engine returned different rule inputs from those requested.',
+        'missing-plan':'The engine report has no matching applied rule configuration.',
+        'plan-mismatch':'The engine evidence does not match the applied rule configuration.',
+        'invalid-engine-evidence':'The engine returned invalid rule evidence.'};
+      const diagnostic=error.diagnostic;
+      failure='RBL check incomplete: '+(stages[diagnostic?.stage]||'exact failing stage was not recorded')+'.\n';
+      if(diagnostic){
+        failure+=(causes[diagnostic.code]||'Verification failed at this stage.')+'\n';
+        if(diagnostic.rule)failure+='Rule: '+diagnostic.rule+'\n';
+        if(Number.isFinite(diagnostic.expected))failure+='Expected: '+scoreLabel(diagnostic.expected)+'\n';
+        if(Number.isFinite(diagnostic.observed))failure+='Observed: '+scoreLabel(diagnostic.observed)+'\n';
+      }
+      failure+='The unverified spam score was not used. Independent antivirus findings remain valid.\n';
+      failure+='For the server administrator: compare these recorded values with the SpamAssassin rules and applied RBL configuration.\n';
+    }
     const source=detail.rbl?detail:detail.native_spamassassin,report=source?.rbl;
-    if(!report)return '';
+    if(!report)return failure;
     const signed=value=>(value>0?'+':'')+scoreLabel(value);
     const groups={'ip-blocklist':'Connecting IP blocklists','domain-blocklist':'URL/domain DBL','ip-reputation':'Connecting IP reputation'};
     const states={listed:'Listed','not-listed':'Not listed','skipped-after-match':'Not queried: earlier list matched',
       blocked:'Provider access error; zero points',failed:'Check failed; zero points',unavailable:'Check unavailable; zero points',
       unsupported:'Unrecognized reply; zero points'};
-    let text='Shared RBL contribution: '+signed(report.score)+' · '+(report.complete?'coverage complete':'coverage incomplete')+'\n';
+    let text=failure+'Shared RBL contribution: '+signed(report.score)+' · '+(report.complete?'coverage complete':'coverage incomplete')+'\n';
     text+='Decision-time RBL revision: '+report.revision+'\n';
     for(const group of ['ip-blocklist','domain-blocklist','ip-reputation']){
       const checks=report.checks.filter(row=>row.group===group);if(!checks.length)continue;

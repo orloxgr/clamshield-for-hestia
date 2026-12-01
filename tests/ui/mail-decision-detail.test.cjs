@@ -19,6 +19,7 @@ function fixture(options={}){
     if(options.error)return {ok:false,json:async()=>({ok:false,error:options.error})};
     return {ok:true,json:async()=>({ok:true,decision:{action:'deliver',classification:'incomplete',...(options.nativeObservation?{native_fallback:{native_reference:'1xX62m-000000005eO-0000'}}:{}),detail:{scan_complete:false,spam_score:1.25,
       native_dnsbl:{zone:'zen.spamhaus.org',state:'failed',score_contribution:0},
+      ...(options.rblError?{rbl_error:options.rblError}:{}),
       ...(options.fallbackTag?{native_fallback_tag_requested:options.fallbackTag}:{}),
       spamassassin:{score:1.25,required_score:5,rules:[{name:'Historical.Rule',score:1.25,description:options.blankDescription?'':'<img src=x onerror=alert(1)>'}],engine_version:'4.0.2',rules_version:'historical'},
       ...(options.historical?{}:{policy_thresholds:{spam_threshold:7,spam_high_threshold:12,signature_spam_score:2}})}}})};
@@ -47,6 +48,22 @@ test('Global native row opens scoped historical explanation on demand and toggle
 });
 test('historical decision without applied thresholds does not substitute current defaults',async()=>{
   const f=fixture({historical:true});try{f.button.click();await until(()=>f.button.dataset.loaded==='true');assert.match(f.output.textContent,/Policy thresholds: not recorded/);assert.doesNotMatch(f.output.textContent,/Applied policy thresholds/);}finally{f.close();}
+});
+
+test('RBL verification failure explains the exact recorded stage and values without another request',async()=>{
+  const f=fixture({rblError:{reason:'meta-unverified',revision:'a'.repeat(64),
+    diagnostic:{stage:'native-inputs',code:'engine-score-mismatch',expected:1.9,observed:2}}});
+  try{
+    f.button.click();await until(()=>f.button.dataset.loaded==='true');
+    assert.match(f.output.textContent,/native SpamAssassin score verification/);
+    assert.match(f.output.textContent,/reported score differs/);assert.match(f.output.textContent,/Expected: 1.9\nObserved: 2/);
+    assert.match(f.output.textContent,/unverified spam score was not used/);assert.equal(f.requests.length,1);
+  }finally{f.close();}
+});
+
+test('old generic RBL failure stays explicitly undiagnosed',async()=>{
+  const f=fixture({rblError:{reason:'meta-unverified',revision:'a'.repeat(64)}});
+  try{f.button.click();await until(()=>f.button.dataset.loaded==='true');assert.match(f.output.textContent,/exact failing stage was not recorded/);assert.doesNotMatch(f.output.textContent,/Expected:|Observed:/);}finally{f.close();}
 });
 
 test('individual native fallback expands full width with unavailable values and no scanner API call',async()=>{

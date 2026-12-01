@@ -565,6 +565,16 @@ or a stopped/interrupted service transition stop the handover for review; rerunn
 the installer does not replay an uncertain RBL restart. Subsequent local runtime
 verification remains separate from provider access tests and explicit draft Apply.
 
+SpamAssassin's exact engine score and the score sent to Exim are different
+representations. The owned reporter preserves the exact score; native verification
+uses the producer's actual spamd formatting and Exim integer conversion, including
+rounding and the non-spam threshold clamp. For example, an exact score of 1.96 may
+be reported to Exim as 2.0; this is a valid result, not a verification failure.
+New verification failures retain their failing stage, a bounded cause and relevant
+rule/score values in the existing **Show decision** details. Keys, DNS query labels
+and raw exceptions are excluded. Older decisions without that evidence remain
+explicitly undiagnosed; current settings are never substituted for old evidence.
+
 Supported dependent SpamAssassin rules can use the frozen URL host/nameserver IP
 results alongside content or sender-list inputs. A zero-score URL rule is still
 checked when another rule needs its result. Missing discovery, disabled checks,

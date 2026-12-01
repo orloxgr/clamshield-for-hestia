@@ -16,6 +16,40 @@ from test_rbl_inventory import catalog,rule
 
 
 class MessageRblTests(unittest.TestCase):
+    def test_native_wire_rounding_and_threshold_clamp_keep_the_exact_owned_score(self):
+        from clamshield.mail_policy import evaluate,DEFAULTS
+        for score,required,metric in ((1.96,5,2.0),(-2.36,5,-2.3),(5.01,5.04,4.9),(1.94,5,1.9)):
+            with self.subTest(score=score):
+                subjects=self.uri_fixture();subjects.update(hosts=[],domains=[])
+                subjects['meta'].update(schema=2,engine_score=score,required_score=required,native_score_int=round(metric*10))
+                self.request.native_spam_score=metric;self.request.native_rbl_subjects=json.dumps(subjects)
+                self.scan.update(complete=True,errors=[],spam_score=score,spam_threshold=required)
+                self.scan['spam_report'].update(score=score,threshold=required,rules=[dict(name='BODY',score=score,description='Inert',hits=1)])
+                current=self.runtime.load.return_value
+                self.runtime.load.return_value=Applied(Snapshot(policy(),{},REVISION),'b'*64,
+                    native_replay=current.native_replay,owned_replay=current.owned_replay)
+                message=self.message();native=message.native(Mock(),threshold={'required_score':10},deadline=time.monotonic()+2)
+                with patch('clamshield.rbl_mail.Resolver.system'):
+                    message.finish(self.scan,native)
+                self.assertNotIn('rbl_error',self.scan);self.assertTrue(self.scan['complete']);self.assertTrue(native['complete'])
+                self.assertEqual(score,self.scan['spam_score']);self.assertEqual(metric,native['score'])
+                decision=evaluate(DEFAULTS|dict(enabled=True),self.scan,sender='',sha256='a'*64)
+                self.assertTrue(decision['scan_complete']);self.assertEqual(score,decision['spam_score'])
+                self.assertEqual('spam' if score>=5 else 'clean',decision['classification'])
+
+    def test_verification_diagnostics_survive_policy_recording_without_raw_exception_text(self):
+        from clamshield.mail_policy import evaluate,DEFAULTS
+        subjects=self.meta_fixture();subjects['meta']['weights']['ABSENT']=5;subjects['meta']['charges']['ABSENT']=5
+        self.message().finish(self.scan,None)
+        diagnostic=self.scan['rbl_error']['diagnostic']
+        self.assertEqual(dict(stage='owned-inputs',code='rule-weight-mismatch',rule='ABSENT',expected=6,observed=5),diagnostic)
+        decision=evaluate(DEFAULTS|dict(enabled=True),self.scan,sender='',sha256='a'*64)
+        self.assertEqual(self.scan['rbl_error'],decision['rbl_error']);self.assertFalse(decision['scan_complete'])
+        self.assertIsNone(decision['spam_score']);self.assertEqual('deliver',decision['action'])
+        # Diagnostics are a bounded vocabulary, not a path for keyed DNS names.
+        self.scan['rbl_error']['diagnostic']['code']='private-key.zen.dq.spamhaus.net'
+        self.assertNotIn('rbl_error',evaluate(DEFAULTS|dict(enabled=True),self.scan,sender='',sha256='a'*64))
+
     def test_native_domain_exclusions_are_not_replaced_by_the_owned_host_view(self):
         from test_rbl_uri_rules import handler
         subjects=self.uri_fixture();subjects['hosts']=[dict(host='owned.example.org',domain='example.org')]
@@ -140,6 +174,9 @@ class MessageRblTests(unittest.TestCase):
                     self.message().finish(self.scan,None);resolver.assert_not_called()
                 self.assertIsNone(self.scan['spam_score']);self.assertEqual(1,len(self.scan['detections']))
                 self.assertEqual('meta-unverified',self.scan['rbl_error']['reason'])
+                self.assertEqual('owned-inputs',self.scan['rbl_error']['diagnostic']['stage'])
+                self.assertEqual('missing-plan' if missing else 'engine-score-mismatch',self.scan['rbl_error']['diagnostic']['code'])
+                if not missing:self.assertEqual((6.7,7.7),(self.scan['rbl_error']['diagnostic']['expected'],self.scan['rbl_error']['diagnostic']['observed']))
 
     def setUp(self):
         self.request=request(native_spam_score=None,native_rbl_subjects='',fd=99)

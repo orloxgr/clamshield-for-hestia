@@ -24,6 +24,7 @@ from .rbl_sa import MARKER,verify
 from .rbl_settings import PRIVATE_LIMITS,RblSettings,public,validate_record
 from .rbl_access import RblAccess
 from .rbl_meta_replay import Replay
+from .rbl_meta_evidence import VerificationError
 from .rbl_native import NativePolicy
 from .rbl_uri_rules import UriRules
 from .rbl_subjects import validate as validate_subjects
@@ -54,9 +55,11 @@ def bind_uri(plans,uris):
 
 def prove_score(scope,evidence,score):
     expected=evidence['engine_score']
-    if scope=='native':expected=int((expected+.001)*10)/10
+    if scope=='native':expected=evidence['native_score_int']/10 if evidence['schema']==2 else int((expected+.001)*10)/10
     if type(score) not in (int,float) or abs(score)>1e6 or not math.isfinite(score) or abs(expected-score)>0.000501:
-        raise EngineError('RBL replay evidence does not explain its engine score')
+        values=dict(expected=expected)
+        if type(score) in (int,float) and math.isfinite(score) and abs(score)<=1e6:values['observed']=score
+        raise VerificationError('engine-score-mismatch',**values)
 
 
 def prove_request(plans,evidence):
@@ -64,7 +67,7 @@ def prove_request(plans,evidence):
     if (evidence['plans']!=sorted({request['sha256'] for request in requests}) or
             set(evidence['counts'])!=set().union(*(set(request['inputs']) for request in requests)) or
             set(evidence['weights'])!=set().union(*(set(request['rules']) for request in requests))):
-        raise EngineError('RBL replay producer requested different engine inputs')
+        raise VerificationError('input-mismatch')
 
 
 @dataclass(frozen=True)
@@ -88,7 +91,7 @@ class Applied:
         if scope not in ('native','owned'):raise EngineError('Unknown RBL replay engine scope')
         plan=self.native_replay if scope=='native' else self.owned_replay
         if plan is None:
-            if 'meta' in subjects:raise EngineError('No frozen plan matches the RBL replay producer')
+            if 'meta' in subjects:raise VerificationError('missing-plan')
             return None
         evidence=plan.bind(subjects.get('meta'))
         prove_request((self.native_replay,self.owned_replay),evidence)

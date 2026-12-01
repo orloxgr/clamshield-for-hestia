@@ -144,14 +144,18 @@ class Replay:
 
     def bind(self,evidence):
         """The caller authenticates the service/producer/message envelope."""
-        from .rbl_meta_evidence import validate
-        evidence=validate(evidence);plan=self.plan
+        from .rbl_meta_evidence import validate,VerificationError
+        try:evidence=validate(evidence)
+        except ClamShieldError:raise VerificationError('invalid-engine-evidence') from None
+        plan=self.plan
         if (self.digest not in evidence['plans'] or evidence['reason'] in ('invalid-runtime','evidence-limit') or
                 not set(plan['inputs'])<=set(evidence['counts']) or not set(plan['rules'])<=set(evidence['weights'])):
-            raise ClamShieldError('RBL replay evidence does not match the frozen plan')
+            raise VerificationError('plan-mismatch')
         for name,rule in plan['rules'].items():
             if evidence['weights'][name]!=rule['scores'][evidence['score_set']]:
-                raise ClamShieldError('RBL replay engine weight changed')
+                values=dict(rule=name,expected=rule['scores'][evidence['score_set']])
+                if evidence['weights'][name] is not None:values['observed']=evidence['weights'][name]
+                raise VerificationError('rule-weight-mismatch',**values)
         return evidence
 
     def correct(self,report,evidence,*,uri=None,schema=2):

@@ -132,10 +132,9 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
         return incomplete()
     complete = scan.get('complete') is True and not scan.get('errors')
     if 'rbl_error' in scan:
-        from .rbl_mail import ERRORS
+        from .rbl_mail import valid_error
         error=scan['rbl_error'];complete=False
-        if (isinstance(error,dict) and set(error)=={'reason','revision'} and isinstance(error['reason'],str) and error['reason'] in ERRORS and
-                (error['revision'] is None or isinstance(error['revision'],str) and re.fullmatch(r'[0-9a-f]{64}',error['revision']))):
+        if valid_error(error):
             base['rbl_error']=deepcopy(error)
     native_uncertain=native is not None and (native['state']!='listed' or bool(native['error_codes'] or native['unrecognized_codes']))
     complete=complete and not native_uncertain
@@ -647,7 +646,7 @@ class MailPolicies:
                 if native_fallback:
                     action='deliver';classification='incomplete'
                     detail.update(action=action,classification=classification,scan_complete=False,
-                        transport_note='ClamShield could not complete the handoff. The original message continued through native delivery; no second submission was authorized.')
+                        transport_note='The original message continued through native delivery; no second submission was authorized. This record does not confirm final delivery or the selected handling.')
                     if fallback_tags and row['recipient'].lower() in fallback_tags:
                         detail['native_fallback_tag_requested']=fallback_tags[row['recipient'].lower()]
                 if outcome!='accepted' and planned!=outcome:classification='transaction-rejected' if outcome=='reject' else 'transaction-deferred'
