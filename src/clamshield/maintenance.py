@@ -24,12 +24,23 @@ class Maintenance:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return {'busy': True}
+            from .rbl_install import RblInstall
+            try:
+                installation=RblInstall(self.settings);installed=None
+                if installation.status() and installation.status()['state'] in ('pending','attempting'):
+                    with self.store.connection() as db:
+                        rbl_pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
+                    if not rbl_pending:installed=installation.once()
+            except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):
+                installed=None
+                self.store.notify('@admin','','maintenance.failed','rbl-installation',{'message':'RBL settings could not be read; check Settings / RBLs'},'rbl-installation-invalid-state')
+            if installed and installed.get('worked'):return dict(worked=True,rbl_setup=installed['state'])
             from .rbl_defaults import RblDefaults
             try:
                 defaults=RblDefaults(self.settings);manual=False
                 if defaults.status()['state'] in ('waiting-mail','pending','attempting'):
                     with self.store.connection() as db:
-                        manual=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
+                        manual=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
                 initialized=defaults.once(manual_pending=bool(manual))
             except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):
                 self.store.notify('@admin','','maintenance.failed','rbl-initialization',
@@ -143,7 +154,7 @@ class Maintenance:
                     result=(manager.apply_content(task['payload']['policy'],expected_revision=task['payload']['revision'])
                             if task['payload'].get('scope')=='content' else manager.apply(task['payload']['policy']))
                     self.store.audit(context, 'spamassassin.applied', 'server', {'revision': result['revision']})
-                elif task['action'] in ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify'):
+                elif task['action'] in ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure'):
                     from .rbl_controls import RblControls
                     result=RblControls(self.settings,self.store,self.hestia).run_transition(context,task['action'],task['payload'])
                 elif task['action']=='rbl-legacy-save':

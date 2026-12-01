@@ -18,19 +18,12 @@ test('native fallback observations show recorded times without claiming clean ma
   }finally{f.close();}
 });
 
-test('native provider diagnostics remain distinct from SpamAssassin and explain managed handling',()=>{
-  const f=fixture({hash:'#settings/mail-settings',change:v=>{v.context.view_scope='server';v.mail_integration={phase:'active',
-    native_dnsbl_observations:[{zone:'zen.spamhaus.org',label:'Spamhaus ZEN',state:'blocked',observed:1,help_url:'https://www.spamhaus.org/returnc/pub/'},
-      {zone:'pbl.spamhaus.org',label:'Spamhaus PBL',state:'unknown',observed:null,help_url:'https://www.spamhaus.org/returnc/pub/'}],
-    native_dnsbl_observations_error:'<b>Diagnostic storage unavailable</b>'};}});
-  try{
-    const panel=f.document.getElementById('cs-mail-advanced'),text=panel.textContent;
-    assert.match(text,/Provider access blocked/);assert.match(text,/No native observation recorded/);
-    assert.match(text,/not enable\/disable settings/);assert.match(text,/unknown, not disabled/);
-    assert.match(text,/1970-01-01 00:00:01/);assert.match(text,/separate from SpamAssassin/);
-    assert.match(text,/Managed local recipients follow their selected/);assert.doesNotMatch(text,/Native rejections take precedence/);
-    assert.equal(panel.querySelector('.alert-danger').textContent,'<b>Diagnostic storage unavailable</b>');
-    assert.equal(panel.querySelector('.alert-danger b'),null);
+test('mail integration links to centralized RBL settings and Review results without duplicate provider diagnostics',()=>{
+  const f=fixture({hash:'#settings/mail-settings',change:v=>{v.context.view_scope='server';v.mail_integration={phase:'active',native_dnsbl_observations:[{label:'Spamhaus',state:'blocked'}]};}});
+  try{const panel=f.document.getElementById('cs-mail-advanced');
+    assert.ok(panel.querySelector('a[href="#settings/rbls"]'));
+    assert.ok(panel.querySelector('a[href="#review/rbl-review"]'));
+    assert.doesNotMatch(panel.textContent,/No native observation recorded/);
   }finally{f.close();}
 });
 
@@ -50,8 +43,7 @@ for(const [name,state,label,actions] of [
     assert.match(panel.querySelector('summary').textContent,new RegExp(label));
     assert.deepEqual([...panel.querySelectorAll('[data-action]')].map(b=>b.dataset.action),actions.map(a=>'mail-integration-'+a));
     assert.equal(controls.querySelector('button'),panel.querySelector('button'));
-    assert.ok(controls.compareDocumentPosition(panel.querySelector('.scroll'))&f.w.Node.DOCUMENT_POSITION_FOLLOWING);
-    assert.match(panel.textContent,/No native observation recorded/);
+    assert.ok(controls.compareDocumentPosition(panel.querySelector('a[href="#settings/rbls"]'))&f.w.Node.DOCUMENT_POSITION_FOLLOWING);
     if(state.error){assert.match(panel.textContent,/<b>State unavailable<\/b>/);assert.equal(panel.querySelector('.alert-danger b'),null);}
     await settle();assert.equal(f.requests.some(r=>r.action.startsWith('mail-integration-')),false);
   }finally{await f.close();}
@@ -330,26 +322,14 @@ test('native resources show measured current and peak RAM separately from limits
   }finally{await f.close();}
 });
 
-test('DNS observations stay unknown without evidence and excluding one zone preserves other checks until explicit apply',async()=>{
-  const f=fixture({hash:'#settings/spamassassin',change:v=>{
-    v.spamassassin.policy.blocked_zones=['existing.test'];
-    v.spamassassin.dns_observations=[
-      {label:'Validity Certified',zone:'sa-trusted.bondedsender.org',state:'blocked',observation:{observed:1},action:'Review provider access',help_url:'https://example.test/help'},
-      {label:'Validity Safe',zone:'sa-accredit.habeas.com',state:'failed',observation:{observed:3},action:'Review resolver access',help_url:'https://example.test/help'},
-      {label:'URIBL',zone:'multi.uribl.com',state:'unknown',observation:null,help_url:'https://example.test/help'},
-      {label:'DNSWL',zone:'list.dnswl.org',state:'response-observed',observation:{observed:2},help_url:'https://example.test/help'}];
-  }});
-  try{
-    const section=f.document.querySelector('[data-page="spamassassin"]');
-    assert.match(section.textContent,/Unknown — no response recorded/);assert.match(section.textContent,/not live availability tests/);
-    assert.match(section.textContent,/DNS query failed/);assert.match(section.textContent,/Review resolver access/);assert.match(section.textContent,/DNS response observed/);assert.match(section.textContent,/Query blocked by provider/);
-    const form=f.document.getElementById('cs-spamassassin'),button=section.querySelector('[data-dns-exclude]');
-    assert.equal(button.className,'button');button.click();button.click();assert.equal(f.requests.length,0);
-    assert.equal(form.elements.blocked_zones.value,'existing.test\nsa-trusted.bondedsender.org');
-    assert.equal(form.elements.rbl_enabled.checked,true);assert.equal(form.elements.uribl_enabled.checked,false);
+test('SpamAssassin keeps thresholds separate and navigates to RBL settings and results',async()=>{
+  const f=fixture({hash:'#settings/spamassassin'});
+  try{const section=f.document.querySelector('[data-page="spamassassin"]'),form=section.querySelector('form');
+    assert.ok(section.querySelector('a[href="#settings/rbls"]'));assert.ok(section.querySelector('a[href="#review/rbl-review"]'));
+    for(const name of ['rbl_enabled','uribl_enabled','blocked_zones'])assert.equal(form.elements[name],undefined);
     form.dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await settle();
-    const request=f.requests.find(row=>row.action==='spamassassin-save'),policy=JSON.parse(request.policy);
-    assert.deepEqual(policy.blocked_zones,['existing.test','sa-trusted.bondedsender.org']);assert.equal(policy.rbl_enabled,true);assert.equal(policy.uribl_enabled,false);
+    const request=f.requests.find(row=>row.action==='spamassassin-save');assert.ok(request);
+    assert.deepEqual(Object.keys(JSON.parse(request.policy)).sort(),['required_score','scores']);
   }finally{await f.close();}
 });
 
@@ -976,7 +956,7 @@ test('Review groups existing review tools and remembers the selected child while
   const f=fixture();try{
     f.click('[data-main-tab=review]');assert.deepEqual(f.visible(),['findings']);
     const review=f.document.querySelector('[data-subnav=review]');
-    assert.deepEqual([...review.children].map(link=>link.textContent),['Results','Cleaning','Exceptions','Quarantine','Email','History','Updates','Notifications']);
+    assert.deepEqual([...review.children].map(link=>link.textContent),['Results','Cleaning','Exceptions','Quarantine','Email','RBLs','History','Updates','Notifications']);
     for(const page of ['findings','repairs','exceptions','quarantine','history']){
       f.click('[data-subnav=review] [data-tab='+page+']');assert.deepEqual(f.visible(),[page]);
       assert.equal(f.document.querySelector('[data-main-tab=review]').getAttribute('aria-current'),'page');

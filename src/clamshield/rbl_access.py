@@ -111,6 +111,38 @@ class RblAccess:
             value['lists'][identifier]=result;self.store._write_json(directory,FILE,checked(value))
         return self.status(expected_revision)[identifier]
 
+    def current(self,identifier,revision):
+        """Whether the current endpoint has an unexpired, resolver-bound proof."""
+        try:stamp=resolver_stamp(Resolver.system(timeout=.5,maximum_queries=8))
+        except (DnsError,OSError,ValueError):return False
+        with self.store.locked() as directory:
+            record=self.store._read(directory)
+            if record is None or public(record)['revision']!=revision:raise Conflict('RBL settings changed during connection testing')
+            item=checked(self.store._read_json(directory,FILE))['lists'].get(identifier)
+        return bool(item and item['revision']==revision and item['state']=='passed' and item['positive'] and item['negative'] and
+            item['resolver']==stamp and 0<=time.time()-item['finished']<=VALID_FOR)
+
+    def carry(self,previous,current):
+        """Keep a fresh access proof only for the same key and resolver.
+
+        Scores, ordering and other providers do not change this list's DNS
+        endpoint. No failed/expired/interrupted control is promoted or retried.
+        """
+        if previous is None:return
+        try:stamp=resolver_stamp(Resolver.system(timeout=.5,maximum_queries=8))
+        except (DnsError,OSError,ValueError):return
+        old,new=public(previous)['revision'],public(current)['revision'];now=time.time()
+        with self.store.locked() as directory:
+            if self.store._read(directory)!=current:raise Conflict('RBL settings changed during access validation')
+            value=checked(self.store._read_json(directory,FILE));changed=False
+            for identifier,item in value['lists'].items():
+                provider=CATALOG[identifier].provider
+                if (item['revision']==old and item['state']=='passed' and item['positive'] and item['negative'] and
+                        item['resolver']==stamp and 0<=now-item['finished']<=VALID_FOR and
+                        previous['keys'].get(provider)==current['keys'].get(provider)):
+                    item['revision']=new;changed=True
+            if changed:self.store._write_json(directory,FILE,value)
+
     def require(self,record,*,resolver=None):
         """Activation gate; independent eligibility remains administrator-attested."""
         revision=public(record)['revision'];now=time.time()

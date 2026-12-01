@@ -39,6 +39,20 @@ class AccessTests(unittest.TestCase):
             with self.assertRaises(Conflict):self.run_test()
             self.assertEqual(2,len(dns.events));self.assertNotIn('resolver',result);self.assertNotIn('token',result)
 
+    def test_score_save_reuses_only_same_key_resolver_and_unexpired_access(self):
+        with (DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.0.2'])) as dns,
+                patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver())):
+            self.run_test()
+            with self.store.locked() as directory:previous=self.store._read(directory)
+            changed=deepcopy(self.saved['policy']);changed['lists']['psbl']['scores']['spam']=4.25
+            saved=self.store.save(changed,expected_revision=self.saved['revision'])
+            with self.store.locked() as directory:current=self.store._read(directory)
+            self.access.carry(previous,current)
+            self.assertTrue(self.access.current('psbl',saved['revision']))
+            self.assertEqual(2,len(dns.events))
+            with patch('clamshield.rbl_access.Resolver.system',return_value=type('R',(),{'servers':[('127.0.0.2',53,2)]})()):
+                self.assertFalse(self.access.current('psbl',saved['revision']))
+
     def test_nxdomain_positive_wildcard_negative_and_admin_codes_never_pass(self):
         for kind in ('all-negative','wildcard','access-error','unknown'):
             with self.subTest(kind=kind):

@@ -37,6 +37,10 @@ $cs_label=static fn($row)=>($cs_global?($row['owner']??$data['context']['owner']
 .cs summary.cs-disclosure::-webkit-details-marker{display:none}
 .cs .cs-disclosure-icon{flex-shrink:0}.cs details[open]>summary.cs-disclosure>.cs-disclosure-icon{transform:rotate(90deg)}
 .cs nav{display:flex;gap:12px;flex-wrap:wrap;margin:24px 0}
+.cs nav[data-subnav] .button{font-size:13px}
+.cs .cs-rbl-provider{margin:16px 0}.cs .cs-rbl-provider>summary{max-width:100%;white-space:normal}
+.cs .cs-rbl-list{margin:18px 0;padding-inline-start:12px;border-inline-start:1px solid currentColor}
+.cs .cs-rbl-save{margin-bottom:20px}
 .cs #cs-main-navigation .button[aria-current="page"],.cs nav[data-subnav] .button[aria-current="page"]{border-bottom-color:var(--color-text-link-hover)}
 .cs table{width:100%;border-collapse:collapse}.cs td,.cs th{text-align:left;padding:10px;overflow-wrap:anywhere}
 .cs .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}.cs [hidden]{display:none}

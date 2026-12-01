@@ -313,10 +313,10 @@ test('native prefilter score stays separate from ClamShield contributions in his
   const f=await fixture({nativeSpam:{score:1000.8,source:'native-exim-acl'},spamassassin:{score:2.395,required_score:5,symbols:[],rules:[]}});
   try{
     await until(()=>f.byId('history').textContent.includes('Native SpamAssassin before ClamShield: 1000.8'));
-    assert.match(f.byId('history').textContent,/SpamAssassin: 2\.395 \/ 5/);
+    assert.match(f.byId('history').textContent,/SpamAssassin original score: 2\.395 \/ 5/);
     f.byId('quarantine').querySelector('button').click();
     await until(()=>f.byId('quarantine').textContent.includes('Native SpamAssassin before ClamShield: 1000.8'));
-    assert.match(f.byId('quarantine').textContent,/SpamAssassin: 2\.395 \/ 5/);
+    assert.match(f.byId('quarantine').textContent,/SpamAssassin original score: 2\.395 \/ 5/);
   }finally{f.close();}
 });
 
@@ -327,7 +327,7 @@ test('authenticated native DNSBL explanation remains separate from SA points in 
     await until(()=>f.byId('history').textContent.includes('Native DNSBL: zen.spamhaus.org (DQS)'));
     assert.match(f.byId('history').textContent,/selected spam policy applies/);
     assert.match(f.byId('history').textContent,/Native DNSBL score contribution: 0/);
-    assert.match(f.byId('history').textContent,/SpamAssassin: 1\.25 \/ 5/);
+    assert.match(f.byId('history').textContent,/SpamAssassin original score: 1\.25 \/ 5/);
     f.byId('quarantine').querySelector('button').click();
     await until(()=>f.byId('quarantine').textContent.includes('Return codes: 127.0.0.2'));
   }finally{f.close();}
@@ -349,7 +349,7 @@ test('native DNS lookup failure explains incomplete checking without a listing v
   try{
     await until(()=>f.byId('history').textContent.includes('DNS lookup failed; check incomplete'));
     assert.match(f.byId('history').textContent,/Native DNSBL score contribution: 0/);
-    assert.match(f.byId('history').textContent,/SpamAssassin: 1\.25 \/ 5/);
+    assert.match(f.byId('history').textContent,/SpamAssassin original score: 1\.25 \/ 5/);
     assert.doesNotMatch(f.byId('history').textContent,/selected spam policy applies/);
   }finally{f.close();}
 });

@@ -12,7 +12,7 @@ from .rbl_runtime import RblRuntime
 from .rbl_settings import RblSettings
 from .rbl_transition import RblTransition
 
-TRANSITIONS=('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify')
+TRANSITIONS=('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure')
 from .spamassassin import SpamAssassinControls,DEFAULTS,validate
 
 
@@ -40,12 +40,14 @@ class RblControls:
             runtime=self.runtime.status(),applied_policy=deepcopy(applied['record']['policy']) if applied and applied['state'] in ('active','review') else None,
             access=self.access.status(draft['revision'] if draft else None),legacy=self.legacy(),
             transition=self.transition_status(context),activation_available=True,
-            activation_note='Prepare a review of the saved draft, then apply it explicitly. Saving or preparing does not change running mail settings.')
-        from .rbl_mail_health import RblMailHealth
+            activation_note='Save changes tests provider connections and applies the saved settings.')
+        from .rbl_install import RblInstall
+        result['installation']=RblInstall(self.settings).status()
+        from .rbl_dns import Resolver,DnsError
+        try:result['dns']=dict(servers=[str(row[0]) for row in Resolver.system(timeout=.5,maximum_queries=8).servers],available=True)
+        except (DnsError,OSError,ValueError):result['dns']=dict(servers=[],available=False)
         from .rbl_defaults import RblDefaults
         result['initialization']=RblDefaults(self.settings).status()
-        result['mail_observations']=RblMailHealth(self.audit,self.hestia).status(context,
-            applied['revision'] if applied and applied['state']=='active' else None)
         self.authorize(context);return result
 
     def create(self,context):
@@ -80,6 +82,28 @@ class RblControls:
         draft=self.store.save(policy,expected_revision=revision,credentials=credentials)
         self.audit.audit(context,'rbl.settings_saved','server',{'revision':draft['revision']})
         return dict(draft=draft,saved=True,applied=False)
+
+    def save_apply(self,context,policy,revision,credentials):
+        context=self.administrator(context)
+        with RblTransition(self.settings).locked():
+            self.authorize(context)
+            with self.audit.connection() as db:
+                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
+            if pending:raise Conflict('RBL settings are already being applied. Wait for the result before saving again.')
+            with self.store.locked() as directory:previous=self.store._read(directory)
+            draft=self.store.save(policy,expected_revision=revision,credentials=credentials)
+            with self.store.locked() as directory:current=self.store._read(directory)
+            self.access.carry(previous,current)
+            self.authorize(context)
+            task=self.audit.enqueue_task(context,'rbl-configure',dict(revision=draft['revision']))
+        self.audit.audit(context,'rbl.settings_saved','server',dict(revision=draft['revision'],task_id=task))
+        return dict(draft=draft,saved=True,queued=True,applied=False,task_id=task)
+
+    def observations(self,context):
+        self.authorize(context)
+        from .rbl_mail_health import RblMailHealth
+        result=dict(catalog=catalog(),mail=RblMailHealth(self.audit,self.hestia).status(context,self.runtime.status().get('revision')))
+        self.authorize(context);return result
 
     def key_review(self,context,revision):
         self.authorize(context)
@@ -147,8 +171,8 @@ class RblControls:
     def transition_status(self,context):
         context=self.administrator(context)
         with self.audit.connection() as db:
-            pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
-            row=db.execute("SELECT id,action,status,error,result FROM maintenance WHERE owner=? AND identity=? AND action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') ORDER BY created DESC,id DESC LIMIT 1",self.audit.scope(context)).fetchone()
+            pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
+            row=db.execute("SELECT id,action,status,error,result FROM maintenance WHERE owner=? AND identity=? AND action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') ORDER BY created DESC,id DESC LIMIT 1",self.audit.scope(context)).fetchone()
         latest=dict(row) if row else None
         if latest:latest['result']=json.loads(latest['result']) if latest['result'] else None
         review=self.review(context)
@@ -178,7 +202,7 @@ class RblControls:
 
     def queue_transition(self,context,action,revision=None,token=None,acknowledged=False):
         context=self.administrator(context)
-        if action not in TRANSITIONS:raise ClamShieldError('Unsupported RBL transition')
+        if action not in TRANSITIONS or action=='rbl-restore':raise ClamShieldError('Save the intended RBL settings; previous settings cannot be restored')
         if action not in ('rbl-restore','rbl-reverify'):self.store.snapshot(expected_revision=revision)
         if action=='rbl-reverify':
             from .rbl_verification import RblVerification
@@ -195,7 +219,7 @@ class RblControls:
         with RblTransition(self.settings).locked():
             self.authorize(context)
             with self.audit.connection() as db:
-                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify') AND status IN ('queued','running') LIMIT 1").fetchone()
+                pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
             if pending:raise Conflict('An RBL operation is already queued or running; refresh its status')
             task=self.audit.enqueue_task(context,action,payload)
         return dict(task_id=task,queued=True,applied=False)
@@ -205,6 +229,9 @@ class RblControls:
         self.authorize(context)
         if context['actor']!=context['owner']:raise AccessDenied('RBL jobs require the administrator account scope')
         controller=RblTransition(self.settings);authorize=lambda:self.authorize(context)
+        if action=='rbl-configure':
+            from .rbl_setup import apply
+            return apply(self.settings,payload['revision'],authorize=authorize,reviewer=self.reviewer(context))
         if action=='rbl-prepare':
             controller.prepare(expected_revision=payload['revision'],reviewer=self.reviewer(context))
             authorize();review=self.review(context)

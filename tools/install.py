@@ -264,7 +264,14 @@ def install(args,lifecycle):
     run('/usr/bin/systemctl', 'enable', '--now', 'clamshield-notifications.timer')
     progress.stage('[10/10] Restoring the saved website-engine choice and finalizing')
     startup = lifecycle.restore_website()
+    from clamshield.rbl_install import RblInstall
+    progress.stage('Preparing RBL settings and preserving native uninstall configuration')
+    rbl_install=RblInstall(Settings(),source=release/'tools/rbl-subjects.pm')
+    rbl_install.register()
     lifecycle.finish_install()
+    rbl_setup=rbl_install.once()
+    if rbl_setup and rbl_setup['state']=='attention':
+        progress.stage('RBL settings need attention in Settings / RBLs; existing mail delivery is retained')
     ready = startup.get('verified', False)
     website = ('Ready; saved Start choice verified' if ready else
                'Saved Stop choice retained' if policy is not None and not policy['enabled'] else

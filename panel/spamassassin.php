@@ -10,7 +10,7 @@ $sa = $data['spamassassin']; ?>
 <?php if($sa['configured'] && $sa['service_active']): ?><p><?=$sa['daemon_verified']?'Current daemon configuration verified':'Current daemon needs a configuration check before its score can be used'?></p><?php endif ?>
 <p><?=$sa['configured']?'Validated configuration applied':'Initial settings; no UI activation recorded'?><?php if($sa['applied_at']): ?> · <?=$escape(gmdate('Y-m-d H:i:s',(int)$sa['applied_at']))?> UTC<?php endif ?></p>
 <?php if($sa['recovery_pending']): ?><p class="alert alert-danger">An interrupted activation requires recovery. Unavailable checks use native delivery and remain incomplete.</p><?php endif ?>
-<p><a href="#settings/rbls" data-tab="rbls">RBL settings, provider keys and DNS observations</a></p>
+<p><a href="#settings/rbls" data-tab="rbls">RBL settings</a> · <a href="#review/rbl-review" data-tab="rbl-review">RBL results</a></p>
 <form id="cs-spamassassin">
 <label>Required spam score <input class="form-control" type="number" name="required_score" min="0.1" max="100" step="0.1" required value="<?=$escape($sap['required_score'])?>"></label>
 <p>This is SpamAssassin's own classification threshold. The domain's spam and high-spam thresholds apply to its final score, including additional signature weights.</p>

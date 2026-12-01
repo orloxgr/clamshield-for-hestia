@@ -177,6 +177,10 @@ clean and known-malicious samples before changing automatic-action eligibility.
   manages IP/domain lists, shared provider keys, access tests and DNS restrictions.
   Equivalent IP blocklists stop after their first valid match; DBL contributes
   its greatest score once per message. Native mail flags remain visible.
+  Each provider has its own accordion, with its shared key, list controls and
+  connection tests inside. **Save changes** checks access and applies the selection;
+  recorded results live in **Review → RBLs**. Normal installation/update handles
+  the one-time conversion without a separate migration or Restore screen.
 - Account-scoped history, notifications, source acceptance and delivery recovery.
 
 Email integration uses the installed native Exim and SpamAssassin stack. Only

@@ -1,6 +1,43 @@
+# Current operator workflow — 2026-12-01
+
+The provider UI and installation workflow supersede the earlier explicit
+Prepare/Apply/Restore presentation below. Settings -> RBLs contains a DNS
+accordion followed by one accordion per provider. Keys, connection tests, scores,
+priorities, access requirements and errors stay inside their provider. A single
+Save changes queues connection validation and application. It reports saved,
+queued, applied or failed distinctly and never retries a failed operation.
+Passive decision results live in Review -> RBLs; raw inventory and replay
+expressions are not an operator configuration screen.
+
+Normal install/update registers a one-time conversion, retains saved choices and
+converts when mail integration is available. Existing installed choices may be
+imported only from verified category scores and a unique installed key. Missing
+or ambiguous input stops conversion, preserves native delivery and identifies
+needed provider settings. No update resets choices or reenables defaults. Fresh
+installations retain the PSBL-only initialization. Provider access still requires
+successful positive/negative controls through the actual mail resolver.
+
+There is no public Restore operation or preference-version history. Save replaces
+preferences. The current applied recipe remains necessary to interpret running
+checks and historic decisions accurately; bounded ownership state still permits
+uninstallation without altering unrelated or later administrator changes. None
+of this retains historical signature generations.
+
+Validation of this revised workflow: 1,661 guarded Linux source tests, 199 DOM
+UI tests and actual native Hestia browser checks. Normal installed update retains
+choices and native/vendor files. An enabled synthetic-DNS installed matrix passes
+11 SMTP/IMAP scenarios through the single Save-to-apply operation, including
+provider errors, first-match request suppression, DBL maximum once and selected
+malware delivery. Cleanup saves the original preferences through the same normal
+operation; it never invokes a public Restore endpoint. Synthetic controls prove
+behavior, not a customer's provider entitlement or production deliverability.
+
+The dated sections below are historical implementation evidence. Their previous
+UI and migration instructions do not describe the current operator workflow.
+
 # RBL implementation and review record
 
-## Current status — 2026-12-01
+## Historical accepted implementation — 2026-12-01
 
 Settings → RBLs now provides the administrator controls, access tests, migration
 review, explicit queued Prepare/Apply/Restore, passive observations and separate

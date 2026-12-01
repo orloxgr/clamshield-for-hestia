@@ -22,7 +22,7 @@ class ControlTests(unittest.TestCase):
 
     def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
         with patch('clamshield.rbl_controls.RblControls') as controls:
-            for action in ('rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt','rbl-transition-status','rbl-prepare','rbl-apply','rbl-restore','rbl-reverify'):
+            for action in ('rbl-observations','rbl-save-apply','rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt','rbl-transition-status','rbl-prepare','rbl-apply','rbl-restore','rbl-reverify'):
                 with self.subTest(action=action),self.assertRaises(AccessDenied):
                     self.app().dispatch(dict(actor='alice',action=action,admin=True,role='admin',credentials={'spamhaus':'fixture-secret'}))
             controls.assert_not_called()
@@ -159,9 +159,9 @@ class ControlTests(unittest.TestCase):
         with self.store.connection() as db:task=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(result['task_id'],)).fetchone())
         self.assertEqual(('admin','admin-generation'),(task['owner'],task['identity']))
         self.assertEqual({'revision':saved['revision']},json.loads(task['payload']))
-        with self.assertRaises(Conflict):self.request('rbl-restore')
+        with self.assertRaises(ClamShieldError):self.request('rbl-restore')
         claimed=self.store.claim_task('fixture-worker');self.store.finish_task(claimed,error='explicit test failure')
-        self.assertTrue(self.request('rbl-restore')['queued'])
+        self.assertTrue(self.request('rbl-save-apply',policy=saved['policy'],revision=saved['revision'])['queued'])
 
     def test_safe_review_excludes_native_keys_hashes_and_recreated_administrator(self):
         value,saved=self.review_fixture()
@@ -204,7 +204,7 @@ class ControlTests(unittest.TestCase):
             factory.assert_not_called()
 
     def test_transition_task_results_do_not_follow_recreated_administrator(self):
-        self.request('rbl-restore');task=self.store.claim_task('fixture-worker')
+        saved=self.initialize();self.request('rbl-save-apply',policy=saved['policy'],revision=saved['revision']);task=self.store.claim_task('fixture-worker')
         self.store.finish_task(task,result={'restored':True})
         self.assertEqual('completed',self.request('rbl-transition-status')['latest']['status'])
         self.ids['admin']='replacement'
@@ -222,7 +222,7 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(('admin','admin-generation'),(task['owner'],task['identity']))
         self.assertEqual({'revision':'a'*64,'review_token':'e'*32},json.loads(task['payload']))
         self.assertEqual(before,(self.settings.state/'rbl-settings.json').read_bytes())
-        with self.assertRaises(Conflict):self.request('rbl-restore')
+        with self.assertRaises(ClamShieldError):self.request('rbl-restore')
 
     def test_runtime_retry_worker_keeps_authorization_checks_and_reports_stopped_failure(self):
         controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')

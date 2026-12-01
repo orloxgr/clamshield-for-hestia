@@ -38,7 +38,7 @@ test('Global native row opens scoped historical explanation on demand and toggle
     assert.deepEqual(f.requests[0],{token:'fixture-token',owner:'alice',action:'mail-decision-get',decision_id:'a'.repeat(32)});
     release();await until(()=>f.button.dataset.loaded==='true');
     assert.match(f.output.textContent,/DNS lookup failed; check incomplete/);assert.match(f.output.textContent,/Native DNSBL score contribution: 0/);
-    assert.match(f.output.textContent,/Applied policy thresholds: spam 7 · high spam 12/);assert.match(f.output.textContent,/SpamAssassin: 1\.25 \/ 5/);
+    assert.match(f.output.textContent,/Applied policy thresholds: spam 7 · high spam 12/);assert.match(f.output.textContent,/SpamAssassin original score: 1\.25 \/ 5/);
     assert.match(f.output.textContent,/Historical.Rule: \+1.25/);assert.equal(f.output.querySelector('img,script'),null);
     f.button.click();assert.equal(f.output.hidden,true);assert.equal(details.hidden,true);assert.equal(f.button.getAttribute('aria-expanded'),'false');
     f.button.click();assert.equal(f.output.hidden,false);assert.equal(details.hidden,false);assert.equal(f.requests.length,1);

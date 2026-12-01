@@ -92,10 +92,11 @@ when the user says that the conversation is discussion only.
 - Consolidate RBL/URIBL/DNSWL controls and access diagnostics under
   `Settings -> RBLs`. Remove duplicate editable controls elsewhere; navigation
   links may lead here. Keep general SpamAssassin thresholds/settings separate.
-- Each list has its own accordion and visible Enable/Disable state. Share a
-  provider credential across its lists rather than asking for duplicate keys.
-  Show purpose, access mode, registration/terms links, required fields, Test access,
-  Save, priority and observed/tested status with timestamps.
+- Each provider has one accordion containing its lists, Enable/Disable controls,
+  shared credential, connection test, category scores, priority, access requirements
+  and actionable errors. A common DNS accordion is first. Outside accordions show
+  only the Save/Refresh bar and its result; no migration panels, raw SpamAssassin
+  expressions or passive observations. Keep passive results in Review -> RBLs.
 - Include only the confirmed public or key-based connection modes documented in
   `docs/RBL-PROVIDERS.md`. A documented connection is not an implemented adapter,
   verified current access, a free-use entitlement or guaranteed detection.
@@ -140,8 +141,15 @@ when the user says that the conversation is discussion only.
   count the greatest applicable category score once. SpamRATS Spam starts at +2;
   Dyna/NoPtr start disabled. Do not replace installed scores with a uniform preset.
 - New installations start with PSBL alone. Other lists start disabled; keyed lists
-  require a configured authorized key and access validation. Updates preserve the
-  legacy path until explicit Apply new RBL setup; never reset saved choices.
+  require a configured authorized key and access validation. The 2026-12-01
+  decision supersedes explicit Prepare/Apply migration: installation/update performs
+  the one-time conversion, preserving existing choices and native uninstall data.
+  A single Save changes operation validates connections and applies the selection;
+  failures remain visible and are never automatically retried. Never reset choices.
+- Do not expose RBL Restore or retain previous saved preference versions. Save
+  replaces the preferences. Keep only the current applied decision recipe, bounded
+  transition state and native ownership/baseline data needed for safe removal;
+  these are not user-facing rollback or signature-generation retention.
 - For DBL URI/domain checks, inspect each distinct eligible discovered domain,
   but add only the greatest DBL category contribution once per message. Repeated
   links, multiple domains and combined reply categories do not multiply DBL points.
@@ -187,6 +195,8 @@ when the user says that the conversation is discussion only.
   Merge activity visibility into History and give update history a dedicated tab.
   Provider update scheduling, update status and activation controls belong in Updates;
   provider/database selection belongs in Settings. Do not duplicate editable controls.
+- Use the same compact second-level navigation typography across On-Demand
+  Actions, Review, Updates and Settings; retain native control appearance/padding.
 - Show a visible, accurate result for Save actions, including queued versus applied
   state and failures. A rendered checkbox does not establish runtime activation.
 - Expanded Show decision/Technical details content occupies a following table row

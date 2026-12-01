@@ -46,7 +46,7 @@ $cs_integration_label=$cs_integration_pending?'Transition pending':($cs_integrat
 <?php if(isset($native_delivery['last_response'])): ?><p>Last observed ClamShield reply: <?=$escape(gmdate('Y-m-d H:i:s',(int)$native_delivery['last_response']))?> UTC. A reply confirms communication, not a complete or clean scan.</p><?php endif ?>
 <?php if(!empty($native_delivery['history_limited'])): ?><p>Observation history is limited: an initial log tail, rotation, truncation or an unreadable interval may omit records.</p><?php endif ?>
 <?php if(!empty($native_delivery['backlog'])): ?><p>More log data remains for the next background observation.</p><?php endif ?>
-<p><a href="#settings/rbls" data-tab="rbls">RBL settings and native IP-list observations</a></p>
+<p><a href="#settings/rbls" data-tab="rbls">RBL settings</a> · <a href="#review/rbl-review" data-tab="rbl-review">RBL results</a></p>
 <?php if(isset($integration['error'])): ?><p class="alert alert-danger"><?=$escape($integration['error'])?></p><?php endif ?>
 <p>Activation starts the ClamShield mail services and adds its owned Exim hook. Managed local recipients follow their selected malware, phishing and spam handling. Native attachment and IP-list observations do not override that choice. Unmanaged recipients retain native handling; relay, authentication and recipient checks remain active.</p>
 <p>Disabling keeps incoming messages in native delivery and drains known delivery work. Quarantine and uncertain messages are retained. Re-enable integration before releasing retained email.</p>

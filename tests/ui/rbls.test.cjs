@@ -1,0 +1,59 @@
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),{JSDOM}=require('jsdom');
+const script=fs.readFileSync(path.resolve(__dirname,'../../panel/rbls.js'),'utf8');
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+function fixture(options={}){
+ const dom=new JSDOM('<section id="cs-rbls" data-token="csrf" data-owner="tenant"><form id="cs-rbl-form"><button type="submit" id="cs-rbl-save">Save changes</button><button type="button" id="cs-rbl-refresh">Refresh</button><span id="cs-rbl-status"></span><div id="cs-rbl-providers"></div></form></section><section id="cs-rbl-review-page"><button id="cs-rbl-review-refresh">Refresh</button><p id="cs-rbl-review-status"></p><div id="cs-rbl-review-results"></div></section>',{url:'https://panel.test/plugins/clamshield/',runScripts:'outside-only'});
+ const w=dom.window,requests=[],catalog=[['psbl','psbl','PSBL','ip-blocklist'],['spamrats-spam','spamrats','SpamRATS Spam','ip-blocklist'],['spamhaus-dbl','spamhaus','Spamhaus DBL','domain-blocklist']].map(([id,provider,label,group])=>({id,provider,label,group,keyed:provider!=='psbl',categories:['spam'],requirements:'Connection requirements',purpose:'Reputation',risk:'Moderate',risk_basis:'Reputation signal',guidance:'https://example.test/help',register:'https://example.test/key'}));
+ const policy={lists:Object.fromEntries(catalog.map(row=>[row.id,{enabled:row.id==='psbl',scores:{spam:2}}])),order:{'ip-blocklist':['psbl','spamrats-spam'],'domain-blocklist':['spamhaus-dbl']}};
+ const state={catalog,draft:{revision:'a'.repeat(64),policy,credentials:{spamrats:{configured:true},spamhaus:{configured:false}}},runtime:{state:'active',verified:true,revision:'a'.repeat(64)},applied_policy:policy,access:{},dns:{available:true,servers:['127.0.0.53']},transition:{pending:false,latest:null}};
+ let submitted=false;w.structuredClone=structuredClone;
+ w.ClamShieldApiResponse={fetch:async(url,request)=>{const body=Object.fromEntries(request.body);requests.push(body);
+  if(body.action==='rbl-status')return {ok:true,json:async()=>({ok:true,...state})};
+  if(body.action==='rbl-save-apply'){submitted=true;return {ok:true,json:async()=>({ok:true,draft:state.draft,task_id:'saved-job'})};}
+  if(body.action==='rbl-transition-status')return {ok:true,json:async()=>({ok:true,pending:false,latest:{id:'saved-job',action:'rbl-configure',status:options.fail?'failed':'completed',error:options.fail?'<b>Connection failed</b>':null}})};
+  if(body.action==='rbl-observations')return {ok:true,json:async()=>({ok:true,catalog,mail:{lists:{psbl:{owned:{latest:{observed:1,state:'skipped-after-match',score:0}}}},sample:{rows:5,limited:true}}})};
+  return {ok:false,json:async()=>({ok:false,error:'Unused operation'})};},read:r=>r.json()};
+ w.eval(script);w.document.dispatchEvent(new w.CustomEvent('clamshield-tab-change',{detail:'rbls'}));
+ return {w,state,requests,get submitted(){return submitted;},close:()=>w.close()};
+}
+
+test('settings show DNS first, provider keys within their accordions and no migration or observations',async()=>{
+ const f=fixture();try{await settle();const d=f.w.document,container=d.getElementById('cs-rbl-providers');
+  assert.deepEqual([...container.children].map(row=>row.dataset.provider),['dns','spamrats','spamhaus','psbl']);
+  for(const name of ['spamrats','spamhaus'])assert.equal(container.querySelector('[data-key="'+name+'"]').closest('[data-provider]').dataset.provider,name);
+  assert.equal(d.querySelector('[data-rbl-list="spamrats-spam"]').closest('[data-provider]').dataset.provider,'spamrats');
+  assert.equal(d.querySelector('[data-rbl-list="spamhaus-dbl"]').closest('[data-provider]').dataset.provider,'spamhaus');
+  assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/Migration|New RBL setup|Native SpamAssassin|observations|Restore|Prepare/);
+  assert.equal(d.getElementById('cs-rbl-save').closest('details'),null);
+  assert.ok([...container.children].every(row=>row.tagName==='DETAILS'&&!row.open));
+ }finally{f.close();}
+});
+
+test('Save is one operation that applies once, retaining keys without exposing them',async()=>{
+ const f=fixture();try{await settle();const d=f.w.document;d.querySelector('[data-key="spamrats"]').value='private-fixture-key';
+  d.getElementById('cs-rbl-form').dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await settle();await settle();
+  const saved=f.requests.filter(row=>row.action==='rbl-save-apply');assert.equal(saved.length,1);
+  assert.equal(JSON.parse(saved[0].credentials).spamrats,'private-fixture-key');
+  assert.equal(f.requests.some(row=>['rbl-prepare','rbl-apply','rbl-restore'].includes(row.action)),false);
+  assert.equal(d.getElementById('cs-rbl-status').textContent,'Settings saved and applied.');
+  assert.doesNotMatch(d.body.textContent,/private-fixture-key/);
+ }finally{f.close();}
+});
+
+test('failed application reports failure as text without claiming activation or retrying',async()=>{
+ const f=fixture({fail:true});try{await settle();const d=f.w.document;d.getElementById('cs-rbl-save').click();await settle();await settle();
+  assert.equal(f.requests.filter(row=>row.action==='rbl-save-apply').length,1);
+  assert.match(d.getElementById('cs-rbl-status').textContent,/saved, but not applied: <b>Connection failed/);
+  assert.equal(d.getElementById('cs-rbl-status').querySelector('b'),null);
+ }finally{f.close();}
+});
+
+test('Review RBLs shows prior skipped and incomplete results separately from settings',async()=>{
+ const f=fixture();try{await settle();f.w.document.dispatchEvent(new f.w.CustomEvent('clamshield-tab-change',{detail:'rbl-review'}));await settle();
+  const d=f.w.document;assert.match(d.getElementById('cs-rbl-review-results').textContent,/Skipped: earlier list matched/);
+  assert.match(d.getElementById('cs-rbl-review-results').textContent,/No recorded check/);
+  assert.match(d.getElementById('cs-rbl-review-status').textContent,/sample is limited/);
+  assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/Skipped: earlier list matched/);
+ }finally{f.close();}
+});
