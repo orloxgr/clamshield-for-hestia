@@ -81,6 +81,12 @@ avoids that ambiguity without accepting unknown codes for actual mail. This Spam
 control follows the RFC pattern and observed response; it is not claimed to be an
 explicitly published SpamRATS Spam test instruction or proof of entitlement.
 
+NoPtr has the same generic-control ambiguity: the generic subject returned both
+`127.0.0.2` and `127.0.0.37`. Its category-specific subject `127.0.0.37` returned
+exactly `127.0.0.37` with the installed key on 2026-12-01, so its access test now
+uses that subject. Dyna retains the explicitly documented `.36` control. All
+three negative controls returned NXDOMAIN; testing does not enable these lists.
+
 Sources: [usage and category codes](https://www.spamrats.com/lists.php),
 [terms](https://www.spamrats.com/tos.php),
 [SpamAssassin integration and access controls](https://spamrats.com/spamassassin-configuration.php).
@@ -127,6 +133,15 @@ Sources: [official integration](https://www.spamhaus.com/data-access/spamassassi
   100,000 per day; larger sites must contact the operator. There is no documented
   key field for this public mode. Implement BL/WL category decoding as published.
   [Operator instructions and limits](https://mailspike.io/ip_verify/usage).
+  The generic RFC5782 positive subject returned these complete synthetic profiles
+  through two separately tested server resolvers on 2026-12-01:
+  BL: `127.0.0.{2,10,11,12,13}`; WL: `127.0.0.{2,17,18,19,20}`.
+  Category-specific subjects `.10`/`.20` returned NXDOMAIN and are not usable
+  positive controls. Only access tests accept each complete exact synthetic set;
+  extra/missing codes, administrative replies and positive negative-controls fail.
+  Real-message decoding remains unchanged: the synthetic BL `.13` and WL `.2`
+  must not be added as scored mail categories. These are observed profiles under
+  the RFC test contract, not an operator-published guarantee of immutable replies.
 - IADB receiver queries/transfers are free according to ISIPP. Paying to certify
   a sender is separate from a recipient using its reputation data. Do not multiply
   score contributions by the number of returned attributes.

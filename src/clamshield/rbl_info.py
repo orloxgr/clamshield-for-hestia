@@ -53,8 +53,13 @@ def controls(identifier):
     # The generic .2 control can include both .2 and .38. Use the RFC5782
     # category-specific control without relaxing real-message reply decoding.
     if identifier=='spamrats-spam':return ('127.0.0.38','127.0.0.1',RFC,('127.0.0.38',))
+    if identifier=='spamrats-noptr':return ('127.0.0.37','127.0.0.1',RFC,('127.0.0.37',))
     if identifier=='spamrats-dyna':return ('127.0.0.36','127.0.0.1',RATS,('127.0.0.36',))
     if identifier=='dnswl':return ('127.0.0.2','127.0.0.1',INFO['dnswl']['guidance'],('127.0.10.0',))
+    # Observed RFC5782 synthetic profiles include test-only markers/categories.
+    # Match the entire set in access tests only; never broaden mail decoding.
+    if identifier=='mailspike-bl':return ('127.0.0.2','127.0.0.1',RFC,('127.0.0.2','127.0.0.10','127.0.0.11','127.0.0.12','127.0.0.13'))
+    if identifier=='mailspike-wl':return ('127.0.0.2','127.0.0.1',RFC,('127.0.0.2','127.0.0.17','127.0.0.18','127.0.0.19','127.0.0.20'))
     return ('127.0.0.2','127.0.0.1',RFC,None)
 
 

@@ -17,7 +17,8 @@ VALID_FOR=86400
 STATES={'testing','passed','failed'}
 REASONS={'controls-passed','positive-control-failed','negative-control-failed','dns-unavailable','configuration-required'}
 DNS_REASONS={'deadline','dns-unavailable','invalid-query','invalid-reply','invalid-resolver','resolver-unavailable',
-    'no-data','query-budget','timeout','truncated','provider-access-error','unexpected-reply'}
+    'no-data','query-budget','timeout','truncated','provider-access-error','unexpected-reply',
+    'formerr','servfail','notimp','refused','dns-error'}
 
 
 def resolver_stamp(resolver):
@@ -94,13 +95,19 @@ class RblAccess:
             for field,subject in probes:
                 answer=resolver.lookup(query_name(identifier,subject,key),deadline=deadline)
                 decoded=decode(identifier,answer.addresses) if answer.state=='answered' else None
+                group=field.split('-')[0]
+                # Synthetic controls can contain test-only records. Accept only
+                # the complete fixed profile, only for the positive control.
+                # Actual mail continues through the ordinary strict decoder.
+                if group=='positive' and exact is not None and answer.state=='answered' and set(answer.addresses)==set(exact):
+                    decoded=dict(state='listed',codes=sorted(set(answer.addresses)),reason=None)
                 result['observations'][field]=dict(state=decoded['state'] if decoded else answer.state,
                     codes=decoded['codes'] if decoded else [],reason=decoded['reason'] if decoded else answer.reason)
-                group=field.split('-')[0]
                 passed=bool(decoded and decoded['state']=='listed' and (exact is None or set(decoded['codes'])==set(exact))) if group=='positive' else answer.state=='not-listed'
                 result[group]=result[group] is not False and passed
             result['state']='passed' if result['positive'] and result['negative'] else 'failed'
-            result['reason']='controls-passed' if result['state']=='passed' else 'positive-control-failed' if not result['positive'] else 'negative-control-failed'
+            result['reason']='controls-passed' if result['state']=='passed' else 'dns-unavailable' if any(
+                observed['state']=='failed' for observed in result['observations'].values()) else 'positive-control-failed' if not result['positive'] else 'negative-control-failed'
         except (DnsError,OSError,ClamShieldError,ValueError):
             result.update(state='failed',reason='dns-unavailable')
         result['queries']=resolver.sent_queries if resolver is not None else 0

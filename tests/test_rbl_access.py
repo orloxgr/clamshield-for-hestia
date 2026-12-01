@@ -13,7 +13,9 @@ from clamshield.rbl_access import RblAccess,checked,FILE,VALID_FOR
 from clamshield.rbl_info import catalog,controls,RFC
 from clamshield.rbl_settings import RblSettings
 from clamshield.rbl_dns import DnsError
-from clamshield.rbl_catalog import decode
+from clamshield.rbl_catalog import CATALOG,decode,query_name
+from clamshield.rbl_chain import evaluate
+from clamshield.rbl_policy import CATEGORIES
 from test_rbl import DnsFixture,reply
 from test_rbl_decision import policy
 
@@ -123,6 +125,74 @@ class AccessTests(unittest.TestCase):
         self.assertEqual('passed',result['state'],json.dumps(result));self.assertEqual(4,result['queries'])
         self.assertEqual({'positive','negative','positive-v6','negative-v6'},set(result['observations']))
         self.assertEqual(4,len(dns.events));self.assertNotIn('fixture-secret',json.dumps(result))
+
+    def test_all_provider_control_contracts_through_udp_and_activation_gate(self):
+        profiles={
+            'spamrats-spam':('127.0.0.38','127.0.0.1',['127.0.0.38']),
+            'spamrats-noptr':('127.0.0.37','127.0.0.1',['127.0.0.37']),
+            'spamrats-dyna':('127.0.0.36','127.0.0.1',['127.0.0.36']),
+            'spamhaus-zen':('127.0.0.2','127.0.0.1',['127.0.0.2','127.0.0.4','127.0.0.10']),
+            'spamhaus-dbl':('dbltest.com','example.com',['127.0.1.2']),
+            'dnswl':('127.0.0.2','127.0.0.1',['127.0.10.0']),
+            'psbl':('127.0.0.2','127.0.0.1',['127.0.0.2']),
+            'spamcop':('127.0.0.2','127.0.0.1',['127.0.0.2']),
+            'mailspike-bl':('127.0.0.2','127.0.0.1',['127.0.0.2','127.0.0.10','127.0.0.11','127.0.0.12','127.0.0.13']),
+            'mailspike-wl':('127.0.0.2','127.0.0.1',['127.0.0.2','127.0.0.17','127.0.0.18','127.0.0.19','127.0.0.20']),
+            'iadb':('127.0.0.2','127.0.0.1',['127.0.0.1']),
+        }
+        self.assertEqual(set(CATALOG),set(profiles))
+        for identifier,(positive,negative,codes) in profiles.items():
+            with self.subTest(identifier=identifier):
+                selected=policy();row=CATALOG[identifier]
+                selected['lists'][identifier]=dict(enabled=True,scores=dict.fromkeys(CATEGORIES[identifier],-1 if row.group=='ip-reputation' else 1))
+                self.saved=self.store.save(selected,expected_revision=self.saved['revision'],credentials={'spamrats':'fixture-secret','spamhaus':'fixture-secret'})
+                key='fixture-secret' if row.keyed else None
+                expected={query_name(identifier,positive,key):codes,query_name(identifier,negative,key):None}
+                if row.ipv6:expected.update({query_name(identifier,'::ffff:127.0.0.2',key):codes,query_name(identifier,'::ffff:127.0.0.1',key):None})
+                def handler(data,name,*_):
+                    self.assertIn(name,expected)
+                    return reply(data,expected[name]) if expected[name] else reply(data,rcode=3)
+                with DnsFixture(handler) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver()):
+                    result=self.run_test(identifier);self.assertEqual('passed',result['state'])
+                    self.assertEqual(set(expected),{name for _,name in dns.events})
+                    self.assertEqual(len(expected),result['queries'])
+                    with self.store.locked() as directory:record=self.store._read(directory)
+                    self.access.require(record,resolver=dns.resolver())
+                self.assertNotIn('fixture-secret',json.dumps(result))
+
+    def test_mailspike_synthetic_profile_never_broadens_real_mail_decoding(self):
+        for identifier,codes in (
+                ('mailspike-bl',['127.0.0.2','127.0.0.10','127.0.0.11','127.0.0.12','127.0.0.13']),
+                ('mailspike-wl',['127.0.0.2','127.0.0.17','127.0.0.18','127.0.0.19','127.0.0.20'])):
+            with self.subTest(identifier=identifier):
+                self.saved=self.store.save(policy(),expected_revision=self.saved['revision'])
+                with DnsFixture(lambda data,name,*_:reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,codes)) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver()):
+                    self.assertEqual('passed',self.run_test(identifier)['state'])
+                    report=evaluate('8.8.8.8',[identifier],{identifier:dict.fromkeys(CATEGORIES[identifier],-1 if identifier.endswith('-wl') else 1)},dns.resolver(),deadline=time.monotonic()+2)
+                    self.assertFalse(report['complete']);self.assertEqual(0,report['score'])
+                    self.assertEqual('invalid',report['observations'][0]['state'])
+
+    def test_mailspike_profiles_reject_missing_extra_admin_and_wildcard_answers(self):
+        codes=['127.0.0.2','127.0.0.17','127.0.0.18','127.0.0.19','127.0.0.20']
+        for positive,negative in ((codes[:-1],None),(codes+['127.0.0.99'],None),(codes+['127.255.255.254'],None),(codes,codes)):
+            with self.subTest(positive=positive,negative=negative):
+                with self.store.locked() as directory:self.store._write_json(directory,FILE,dict(owner='clamshield',schema=1,lists={}))
+                with DnsFixture(lambda data,name,*_:reply(data,negative) if name.startswith('1.0.0.127.') and negative else reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,positive)) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver()):
+                    result=self.run_test('mailspike-wl');self.assertEqual('failed',result['state'])
+                    self.assertEqual('negative-control-failed' if negative else 'positive-control-failed',result['reason'])
+
+    def test_dns_reply_errors_are_recorded_without_corrupting_access_state_or_retrying(self):
+        for code,reason in ((1,'formerr'),(2,'servfail'),(4,'notimp'),(5,'refused'),(6,'dns-error')):
+            with self.subTest(reason=reason):
+                with self.store.locked() as directory:self.store._write_json(directory,FILE,dict(owner='clamshield',schema=1,lists={}))
+                with DnsFixture(lambda data,*_:reply(data,rcode=code)) as dns,patch('clamshield.rbl_access.Resolver.system',return_value=dns.resolver()):
+                    result=self.run_test();self.assertEqual('failed',result['state']);self.assertEqual('dns-unavailable',result['reason'])
+                    self.assertEqual({reason},{row['reason'] for row in result['observations'].values()})
+                    self.assertFalse(self.access.current('psbl',self.saved['revision']))
+                    with self.store.locked() as directory:record=self.store._read(directory)
+                    with self.assertRaises(ClamShieldError):self.access.require(record,resolver=dns.resolver())
+                    with self.assertRaises(Conflict):self.run_test()
+                    self.assertEqual(2,len(dns.events))
 
     def test_resolver_failure_has_fixed_diagnostics_and_no_automatic_retry(self):
         with patch('clamshield.rbl_access.Resolver.system',side_effect=DnsError('private-key.query')) as resolver:

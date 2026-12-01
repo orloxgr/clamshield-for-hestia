@@ -1,5 +1,24 @@
 # Current operator workflow — 2026-12-01
 
+The subsequent connector audit extends the SpamRATS Spam correction to NoPtr's
+category-specific .37 control and exact access-only Mailspike BL/WL synthetic
+profiles. Generic Mailspike controls contain test-only records rejected correctly
+by ordinary mail decoding; no mail category or score is broadened. DNS reply
+errors FORMERR/SERVFAIL/NOTIMP/REFUSED and other RCODE failures now remain valid
+failed access observations instead of failing private-record validation. They
+report DNS unavailable, do not pass activation and are not automatically retried.
+
+Acceptance: 1,667 guarded Linux source tests, including all eleven connector
+control contracts, multiple ZEN categories and IPv6 probes, strict mail scoring,
+incomplete/extra/admin/wildcard controls and real UDP DNS error replies. Isolated
+candidate access tests through the guarded lab's actual resolver pass PSBL,
+SpamCop, IADB and both Mailspike lists; DNSWL access denial remains a failure.
+Separately authorized read-only production queries confirm the SpamRATS category
+controls, public-list replies and a DNSWL resolver SERVFAIL. No Spamhaus key was
+configured there, so production DQS access was not tested. No production settings,
+access records, services or mail queues were changed. These checks do not claim
+that disabled providers were activated or replace installed SMTP acceptance.
+
 SpamRATS Spam connection-test correction: use the RFC5782 category-specific
 positive subject 127.0.0.38, requiring exactly 127.0.0.38, with the existing
 negative subject 127.0.0.1. A read-only installed-resolver check confirmed these
