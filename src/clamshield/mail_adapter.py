@@ -51,7 +51,7 @@ def bounded(arguments, *, timeout=45, cwd=None, check=True, data=None):
         with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=stdout,stderr=stderr,
                               start_new_session=True,env=ENV,cwd=cwd) as process:
             try:
-                process.communicate(data,timeout=timeout)
+                process.communicate(data,timeout=None if timeout==float('inf') else timeout)
             except subprocess.TimeoutExpired as exc:
                 os.killpg(process.pid,signal.SIGKILL);process.communicate()
                 raise EngineError('Mail adapter preparation timed out') from exc
@@ -159,6 +159,32 @@ class MailAdapter:
             return dict(available=False,error='Adapter unavailable, stale or changed; prepare matching native data')
 
     def headers(self,stage,current):
+        # A code-only update need not download the identical APT headers again.
+        # Reuse only the selected, attested candidate for this exact installed
+        # binary/package, checking every retained header against its proof.
+        prior=self.candidate()
+        proof=prior.get('development',{}) if prior and prior['native']==current else {}
+        if set(proof)=={'headers','package','package_sha256'}:
+            expected=proof['headers'];package=proof['package']
+            if (package!={'Package':'exim4-dev','Version':current['version'],'Architecture':current['architecture']} or
+                    not isinstance(proof['package_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',proof['package_sha256']) or
+                    not isinstance(expected,dict) or not 1<=len(expected)<=100 or 'local_scan.h' not in expected or
+                    any(not isinstance(name,str) or not re.fullmatch(r'[A-Za-z0-9_.-]+\.h',name) or
+                        not isinstance(digest,str) or not re.fullmatch('[a-f0-9]{64}',digest) for name,digest in expected.items())):
+                raise EngineError('Cached Exim header proof is invalid')
+            cached=self.base/prior['generation']/'headers';trusted(cached,directory=True)
+            if {path.name for path in cached.iterdir()}!=set(expected):raise EngineError('Cached Exim header inventory changed')
+            content={};total=0
+            for name,digest in expected.items():
+                path=cached/name;info=trusted(path)
+                if info.st_size>4*1024**2:raise EngineError('Cached Exim header exceeds its limit')
+                data=path.read_bytes();total+=len(data)
+                if total>16*1024**2 or hashlib.sha256(data).hexdigest()!=digest:
+                    raise EngineError('Cached Exim header changed')
+                content[name]=data
+            headers=stage/'headers';headers.mkdir(mode=0o755)
+            for name,data in content.items():write(headers/name,data,0o644)
+            return headers,proof
         package=stage/'package';package.mkdir(mode=0o700)
         bounded(['/usr/bin/apt-get','-o','APT::Get::AllowUnauthenticated=false',
                  '-o','Acquire::AllowInsecureRepositories=false','download',

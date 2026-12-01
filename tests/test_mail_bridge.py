@@ -18,7 +18,8 @@ def envelope(**overrides):
             'recipients': ['first@example.test', 'second@example.test']}
     data.update(overrides)
     fields = [data[k] for k in ('message_id', 'sender', 'remote_ip', 'authenticated_id', 'protocol')]
-    eligibility='native_rbl_eligibility' in data
+    timing='native_deadline' in data
+    eligibility='native_rbl_eligibility' in data or timing
     subjects='native_rbl_subjects' in data or eligibility
     rbl='native_rbl_revision' in data or subjects
     local=data.get('native_custody_supported') is True or rbl
@@ -28,11 +29,12 @@ def envelope(**overrides):
     if 'native_spam_score' in data or dnsbl:fields.append(data.get('native_spam_score',''))
     if dnsbl:fields.extend([data.get('native_dnsbl_zone',''),data.get('native_dnsbl_value','')])
     if mime:fields.append(data.get('native_mime_blocked',''))
-    if rbl:fields.append(data['native_rbl_revision'])
+    if rbl:fields.append(data.get('native_rbl_revision',''))
     if subjects:fields.append(data.get('native_rbl_subjects',''))
-    if eligibility:fields.append(data['native_rbl_eligibility'])
+    if eligibility:fields.append(data.get('native_rbl_eligibility',':'.join(['0']*len(data['recipients']))))
+    if timing:fields.append(str(data['native_deadline']))
     fields.extend(data['recipients'])
-    result = (b'CSMAIL09' if eligibility else b'CSMAIL08' if subjects else b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
+    result = (b'CSMAIL10' if timing else b'CSMAIL09' if eligibility else b'CSMAIL08' if subjects else b'CSMAIL07' if rbl else b'CSMAIL06' if local else b'CSMAIL05' if tagged else b'CSMAIL04' if mime else b'CSMAIL03' if dnsbl else b'CSMAIL02' if 'native_spam_score' in data else b'CSMAIL01') + struct.pack('!II', len(data['recipients']), data.get('flags',1))
     for field in fields:
         value = field.encode()
         result += struct.pack('!I', len(value)) + value
@@ -41,6 +43,17 @@ def envelope(**overrides):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux sealed descriptors and native credentials')
 class MailBridgeTests(unittest.TestCase):
+    def test_native_timer_is_authenticated_metadata_and_disabled_is_unlimited(self):
+        for value,expected in (('12345.987654321',12345.987654321),('0.000000000',None)):
+            self.send(envelope(flags=0,remote_ip='',native_deadline=value));request=self.get()
+            try:
+                self.assertEqual(expected,request.native_deadline)
+                self.assertEqual('',request.native_rbl_revision)
+            finally:request.close()
+        for value in ('nan','inf','-1','1e9','1.2.3','2\n'):
+            self.send(envelope(native_deadline=value))
+            with self.assertRaises(ClamShieldError):self.get()
+
     def test_native_whitelist_eligibility_requires_its_own_protocol_capability(self):
         for states,expected in (('0:0',('unknown','unknown')),('1:2',('eligible','exempt')),('2:1',('exempt','eligible'))):
             self.send(envelope(native_rbl_revision='d'*64,native_rbl_eligibility=states));request=self.get()

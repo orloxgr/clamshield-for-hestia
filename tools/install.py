@@ -2,6 +2,7 @@
 """Install addon-owned resources; Ubuntu engines remain managed by APT."""
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -206,6 +207,12 @@ def install(args,lifecycle):
         write_owned(config / 'clamd.conf', (release / 'config/clamd.conf').read_text())
     for name in ('mail-clamd.conf','mail.json','spamd.env'):
         if not (config/name).exists():write_owned(config/name,(release/'config'/name).read_text(),0o600 if name in ('mail.json','spamd.env') else 0o644)
+    # Retire the old generated 25-second cap once. Distinct administrator
+    # overrides and every other saved mail preference survive the update.
+    from clamshield.mail_service import configuration as mail_configuration
+    mail_settings=mail_configuration()
+    if json.loads((config/'mail.json').read_text()).get('timeout')==25:
+        write_owned(config/'mail.json',json.dumps(mail_settings,separators=(',',':'))+'\n',0o600)
     owned_directory(config / 'spamassassin')
     if not (config / 'spamassassin/active.cf').exists():
         write_owned(config / 'spamassassin/active.cf', (release / 'config/spamassassin.cf').read_text(), 0o644)

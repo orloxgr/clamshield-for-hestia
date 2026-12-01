@@ -84,6 +84,24 @@ class MailReportTests(unittest.TestCase):
 
 @unittest.skipUnless(sys.platform == 'linux', 'Linux immutable snapshots and credentials')
 class MailScannerTests(unittest.TestCase):
+    def test_incomplete_engine_keeps_a_private_cause_and_independent_malware_policy(self):
+        from unittest.mock import Mock
+        def unavailable(*args,**kwargs):
+            try:raise TimeoutError('private message content and provider key')
+            except TimeoutError as error:raise EngineError('private scanner text') from error
+        clam=Mock();clam.scan.return_value=[]
+        spam=Mock();spam.scan.side_effect=unavailable
+        yara=Mock();yara.scan.return_value=[dict(engine='yara',signature='Inert')]
+        scan=MailScanner(clam,spam,yara=yara).scan(self.fd)
+        decision=evaluate(DEFAULTS|dict(enabled=True,malware_action='tag'),scan,sender='',sha256=scan['sha256'])
+        self.assertEqual(('tag','malware'),(decision['action'],decision['classification']))
+        self.assertFalse(decision['scan_complete'])
+        diagnostic=decision['scan_diagnostics'][0]
+        self.assertEqual('spamassassin',diagnostic['phase'])
+        self.assertEqual('TimeoutError',diagnostic['causes'][0]['type'])
+        self.assertNotIn('private',json.dumps(decision))
+        self.assertTrue(yara.scan.called)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -15,7 +15,7 @@ class NativeSpamThresholdTests(unittest.TestCase):
         self.assertEqual(10,result['required_score'])
         self.assertEqual(hashlib.sha256(raw.strip()).hexdigest(),result['revision'])
         self.assertEqual(['/usr/sbin/exim4','-bP','macro','SPAM_REJECT_SCORE'],run.call_args.args[0])
-        self.assertEqual(3,run.call_args.kwargs['timeout'])
+        self.assertIsNone(run.call_args.kwargs['timeout'])
 
     def test_missing_changed_expressions_or_oversized_native_output_are_not_guessed(self):
         for code,raw in [(1,b''),(0,b''),(0,b'SPAM_REJECT_SCORE=${lookup secret}\n'),

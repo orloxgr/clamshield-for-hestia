@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -149,7 +150,9 @@ class Yara:
         if getattr(self,'max_file_bytes',None) and Path(path).stat().st_size > self.max_file_bytes:
             raise EngineError('File exceeds the configured YARA size limit')
         # A mail transaction may have less time left than the website default.
-        timeout = self.timeout if timeout is None else min(self.timeout, max(1, int(timeout)))
+        timeout = min(self.timeout,timeout) if timeout is not None else self.timeout
+        unlimited=timeout==float('inf')
+        seconds=None if unlimited else max(1,math.ceil(timeout))
         if not self.rules.is_file():
             raise EngineError('No validated YARA ruleset is active')
         catalog = self.catalog()
@@ -163,13 +166,14 @@ class Yara:
                 def limits():
                     import resource
                     resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
-                    resource.setrlimit(resource.RLIMIT_CPU, (timeout + 1, timeout + 1))
+                    if seconds is not None:resource.setrlimit(resource.RLIMIT_CPU, (seconds + 1, seconds + 1))
                     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
                 compiled = ['-C'] if self.rules.suffix == '.yarac' else []
-                result = subprocess.run([self.binary, *compiled, '-q', '-w', '-e', '-l', '1001', '-a', str(timeout),
+                timing=[] if unlimited else ['-a',str(seconds)]
+                result = subprocess.run([self.binary, *compiled, '-q', '-w', '-e', '-l', '1001', *timing,
                                          rule_arg, target_arg], pass_fds=(rules_fd, target_fd),
                                         preexec_fn=limits, **options,
-                                        capture_output=True, timeout=timeout + 3,
+                                        capture_output=True, timeout=None if unlimited else timeout if self.purpose=='mail' else timeout+3,
                                         env={'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'})
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise EngineError('YARA is unavailable or timed out') from exc

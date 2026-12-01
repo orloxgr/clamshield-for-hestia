@@ -102,7 +102,7 @@ class NativeIntegration:
         config=configuration(self.config)
         for key,expected in value['required'].items():
             if config.get(key)!=expected:raise EngineError('Native ClamAV setting changed: '+key)
-        identity=NativeClamAV.native_identity()
+        identity=NativeClamAV.native_identity(deadline=time.monotonic()+timeout) if purpose in ('mail','native-mail') else NativeClamAV.native_identity()
         if identity!=tuple(value.get('identity',())):
             with self.locked():
                 value=self.read()

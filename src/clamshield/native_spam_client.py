@@ -15,7 +15,7 @@ import time
 
 from .errors import ClamShieldError, EngineError
 from .mail_bridge import process_start,validate_snapshot
-from .mail_scanners import _remaining,_read
+from .mail_scanners import _remaining,_read,io_timeout
 
 
 def endpoint(value):
@@ -30,7 +30,7 @@ def endpoint(value):
 def native_group(deadline):
     for unit in ('spamd.service','spamassassin.service'):
         result=subprocess.run(['/usr/bin/systemctl','show',unit,'--property=MainPID,ControlGroup'],
-            capture_output=True,text=True,timeout=min(2,_remaining(deadline)))
+            capture_output=True,text=True,timeout=io_timeout(deadline))
         if result.returncode or len(result.stdout)>4096:continue
         fields=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
         if (re.fullmatch(r'[1-9][0-9]{0,9}',fields.get('MainPID','')) and
@@ -55,7 +55,7 @@ def accepted_peer(connection,group,deadline):
     # The native listener can exist before spamd has finished creating its
     # accepting workers. Observe this one connection, bounded by the caller's
     # deadline; no message bytes are sent until its peer is authenticated.
-    until=min(deadline,time.monotonic()+5)
+    until=deadline
     while time.monotonic()<until:
         inode=server_inode(connection)
         text=(Path('/sys/fs/cgroup')/group.lstrip('/')/'cgroup.procs').read_text()
@@ -80,10 +80,10 @@ def accepted_peer(connection,group,deadline):
 @contextmanager
 def connect(deadline):
     from .native_spam import verify_endpoint
-    verify_endpoint()
+    verify_endpoint(deadline=deadline)
     group,pid,birth=native_group(deadline)
     with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as connection:
-        connection.settimeout(_remaining(deadline));connection.connect(('127.0.0.1',783))
+        connection.settimeout(io_timeout(deadline));connection.connect(('127.0.0.1',783))
         peer=accepted_peer(connection,group,deadline)
         if process_start(pid)!=birth:raise EngineError('Native SpamAssassin restarted before scanning')
         yield connection,peer
@@ -97,7 +97,7 @@ class NativeSpamAssassin:
                 connection.sendall(('REPORT SPAMC/1.2\r\nUser: debian-spamd\r\nContent-length: '+str(info.st_size)+'\r\n\r\n').encode())
                 offset=0
                 while offset<info.st_size:
-                    connection.settimeout(_remaining(deadline));block=os.pread(fd,min(65536,info.st_size-offset),offset)
+                    connection.settimeout(io_timeout(deadline));block=os.pread(fd,min(65536,info.st_size-offset),offset)
                     if not block:raise EngineError('Native spam snapshot is incomplete')
                     connection.sendall(block);offset+=len(block)
                 connection.shutdown(socket.SHUT_WR);response=_read(connection,deadline)

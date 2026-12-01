@@ -543,9 +543,11 @@ evidence can still supply domains if the owned content scan subsequently fails.
 
 SMTP reads of the draft/applied/transition lock are nonblocking. A busy lock
 continues scanning and incomplete native delivery without waiting for Apply/Save.
-RBL work has a three-second stage limit inside the shared message deadline, with
-time reserved for durable decisions. Native service/configuration observations
-respect that deadline. BSMTP is classified as local submission rather than an
+The former three-second stage limit and reserved timing slices were superseded
+on 2026-12-01: RBL work and native runtime observations now share the actual
+Exim transaction deadline, without separate stage or per-query timers. libc's
+resolver owns DNS retry/timeouts and TCP fallback from the server configuration.
+BSMTP is classified as local submission rather than an
 authenticated external peer; neither queries inbound IP lists.
 
 The guarded subset passes 303 tests, zero skips, on Ubuntu Python 3.14.4. New
@@ -1231,3 +1233,23 @@ applied record, keeping a newer draft independent and stopping on uncertain fail
 then controlled producer/code handover and fresh initialization. URI-dependent meta
 reconciliation and full installed Apply/Restore/SMTP/native UI/install/update/
 uninstall acceptance also remain in scope. Goal active.
+
+### Native timing and authenticated local mail — 2026-12-01, version 1.15.2
+
+This correction supersedes the earlier RBL-stage time slices. Production DNS
+uses libc res_query with server retry/timeout/TCP policy. Exim's actual remaining
+local-scan timer is authenticated in CSMAIL10; expiry keeps the original native
+delivery incomplete and never authorizes uncertain private custody to resend.
+Local and batched input without SMTP ACL evidence binds only after current
+runtime verification; incoming-peer lists are ineligible, while independent
+domain/content/attachment checks continue. Diagnostics retain bounded causes
+without raw exception text, mail content or provider keys.
+
+Validation distinguishes 1,680 guarded source tests (all pass, zero skips), real
+Exim/C private-queue timer and custody tests, a real libc DNS namespace fixture,
+and normal installed updates. Actual installed SMTP/local/bounce messages had one
+complete decision and one delivery per recipient. A local EICAR control retained
+the existing selected quarantine policy and was not delivered to the mailbox.
+Existing frozen queue entries, native configuration, selections and the single
+native clamd were preserved. No live server was changed. Earlier missing failure
+causes are not reconstructed or relabeled.

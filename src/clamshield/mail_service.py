@@ -1,5 +1,6 @@
 """Root broker joining native requests, real scans, policy and durable custody."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -28,25 +29,12 @@ from .mail_generation import GenerationMailScanner
 from .engines import Yara
 from .settings import Settings
 from .store import Store
+from .mail_diagnostics import failure as service_error
 
 RUNTIME=Path('/run/clamshield-mail')
 SOCKET=RUNTIME/'policy.sock'
 CONFIG=Path('/etc/clamshield/mail.json')
 LIBRARY=Path('/opt/clamshield-mail/local_scan.so')
-
-
-def service_error(exc,phase):
-    """Retain actionable locations without logging message data or exception text."""
-    result={'phase':phase,'type':type(exc).__name__}
-    if isinstance(exc,OSError) and exc.errno is not None:result['errno']=exc.errno
-    if isinstance(exc,subprocess.TimeoutExpired):result['timeout_seconds']=exc.timeout
-    trace=exc.__traceback__
-    while trace:
-        frame=trace.tb_frame
-        if frame.f_globals.get('__name__','').startswith('clamshield.'):
-            result['location']=frame.f_code.co_name+':'+str(trace.tb_lineno)
-        trace=trace.tb_next
-    return result
 
 
 def hook_status():
@@ -62,7 +50,7 @@ def hook_status():
 
 
 def configuration():
-    value={'_managed':'Managed by clamshield','workers':2,'timeout':25,'yara_enabled':True}
+    value={'_managed':'Managed by clamshield','workers':2,'timeout':None,'yara_enabled':True}
     if CONFIG.exists() or CONFIG.is_symlink():
         info=CONFIG.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid!=0 or info.st_nlink!=1 or info.st_mode&0o022:
@@ -71,8 +59,11 @@ def configuration():
         if not isinstance(incoming,dict) or set(incoming)-set(value) or incoming.get('_managed')!=value['_managed']:
             raise ClamShieldError('Mail service configuration is invalid')
         value.update(incoming)
+        # 25 was the generated cap, never an exposed administrator preference.
+        # Preserve a distinct explicit override, while retiring that old default.
+        if value['timeout']==25:value['timeout']=None
     if (type(value['workers']) is not int or not 1<=value['workers']<=8 or
-        type(value['timeout']) is not int or not 5<=value['timeout']<=25 or type(value['yara_enabled']) is not bool):
+        value['timeout'] is not None and (type(value['timeout']) is not int or value['timeout']<=0) or type(value['yara_enabled']) is not bool):
         raise ClamShieldError('Mail service limits are invalid')
     return value
 
@@ -97,7 +88,7 @@ class MailBroker:
 
     def plan(self,request):
         from .rbl_mail import MessageRbl
-        rbl=MessageRbl(self.settings,request,deadline=self.hestia.deadline or time.monotonic()+25)
+        rbl=MessageRbl(self.settings,request,deadline=self.hestia.deadline or float('inf'))
         rows=inventory(self.hestia);original=[resolve(rows,recipient) for recipient in request.recipients]
         # Only authenticated native ACL variables reach this path. Aggregate
         # diagnostics are optional; their storage cannot block delivery.
@@ -128,7 +119,7 @@ class MailBroker:
         if managed or any(native_av):
             scanner=self.scanner_factory()
             if hasattr(scanner,'timeout'):
-                remaining=25 if self.hestia.deadline is None else self.hestia.deadline-time.monotonic()
+                remaining=float('inf') if self.hestia.deadline is None else self.hestia.deadline-time.monotonic()
                 if remaining<=0:raise EngineError('Mail request time budget is exhausted')
                 scanner.timeout=min(scanner.timeout,remaining)
             scan=scanner.scan(request.fd)
@@ -138,16 +129,17 @@ class MailBroker:
             from .native_spam import rejection_threshold
             from .native_spam_client import NativeSpamAssassin
             try:
-                native_result=rbl.native(NativeSpamAssassin().scan,threshold=rejection_threshold(),
-                                         deadline=self.hestia.deadline or time.monotonic()+20)
+                native_result=rbl.native(NativeSpamAssassin().scan,threshold=rejection_threshold(deadline=self.hestia.deadline),
+                                         deadline=self.hestia.deadline or float('inf'))
             except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):
                 native_result=dict(complete=False,source='native-spamd-unavailable')
         rbl.finish(scan,native_result,allow_ip_only=not managed and not any(native_av) and not any(native_spam))
+        eligibility_states=rbl.context.native_rbl_eligibility
         native_rbl_results={};native_rbl_error=False
         if 'rbl_native' in scan:
             from .rbl_native import validate_result
             try:
-                states=request.native_rbl_eligibility or ('unknown',)*len(request.recipients)
+                states=eligibility_states or ('unknown',)*len(request.recipients)
                 if not isinstance(scan['rbl_native'],dict) or set(scan['rbl_native'])!=set(states):
                     raise ClamShieldError('Native RBL results do not match the envelope')
                 for state,result in scan['rbl_native'].items():
@@ -165,7 +157,7 @@ class MailBroker:
             if context['identity']!=target['identity']:raise AccessDenied('Native mail owner changed')
             context=dict(context,actor='clamshield-mail')
             policy=self.policies.get(context,target['domain'],target['mailbox'])['effective']
-            eligibility=request.native_rbl_eligibility[index] if request.native_rbl_eligibility else 'unknown'
+            eligibility=eligibility_states[index] if eligibility_states else 'unknown'
             native_rbl=native_rbl_results.get(eligibility)
             decision=evaluate(policy,scan,sender=request.sender,sha256=sha256,
                               native_dnsbl=(request.native_dnsbl_zone,request.native_dnsbl_value))
@@ -224,19 +216,18 @@ class MailBroker:
         return {'items':items,'sha256':sha256,'plan':transaction_plan(decisions)}
 
     def handle(self,connection,*,expected_uid,expected_binary='/usr/sbin/exim4',request=None):
-        from .store import database_deadline
         started=time.monotonic()
-        # The native adapter waits 30 seconds. Leave room for live owner
-        # verification and a fallback reply after any failed database operation.
-        with database_deadline(started+22):
-            return self._handle(connection,expected_uid=expected_uid,expected_binary=expected_binary,
-                                request=request,started=started)
+        return self._handle(connection,expected_uid=expected_uid,expected_binary=expected_binary,
+                            request=request,started=started)
 
     def _handle(self,connection,*,expected_uid,expected_binary,request,started):
         replied=False;event=uuid.uuid4().hex;phase='receive';self.last_error=None;items=None
+        scope=ExitStack()
         try:
-            if request is None:request=receive(connection,expected_uid=expected_uid,expected_binary=expected_binary,timeout=3)
-            self.hestia.deadline=started+25
+            if request is None:request=receive(connection,expected_uid=expected_uid,expected_binary=expected_binary)
+            self.hestia.deadline=request.native_deadline or float('inf')
+            from .store import database_deadline
+            scope.enter_context(database_deadline(self.hestia.deadline))
             phase='reinjection';reinjected=self.delivery.authorize_reinjection(request)
             if reinjected:
                 respond(connection,Decision.ACCEPT,reinjected['attempt']);return 'reinjected'
@@ -274,6 +265,10 @@ class MailBroker:
             self.acceptance.response_sent(staged['transaction_id']);return 'custody'
         except Exception as exc:
             self.last_error=type(exc).__name__+':'+phase
+            import logging
+            diagnostic=service_error(exc,phase)
+            if request is not None:diagnostic['native_id']=request.message_id
+            logging.getLogger(__name__).warning('Mail check failed: %s',json.dumps(diagnostic,sort_keys=True))
             if not replied:
                 denied=isinstance(exc,AccessDenied) and phase in ('receive','reinjection')
                 tags=None;tag_names={}
@@ -283,9 +278,6 @@ class MailBroker:
                     # These decisions came from the sealed snapshot/current policies,
                     # never browser fields or sender-supplied status headers.
                     try:
-                        # Only the bounded fallback identity check may use this
-                        # reserve; it must still finish before the native timeout.
-                        self.hestia.deadline=started+27
                         tags=[];owners={}
                         if len(items)!=len(request.recipients):raise ClamShieldError('Changed native envelope')
                         for item in items:
@@ -315,21 +307,25 @@ class MailBroker:
                     except Exception:pass
             return 'error'
         finally:
+            scope.close()
             if request is not None:request.close()
 
 
-def scanner_factory(settings,config):
+def scanner_factory(settings,config,*,deadline=None):
+    config=dict(config,timeout=config['timeout'] if config['timeout'] is not None else float('inf'))
     clam=pwd.getpwnam('clamav');spam=pwd.getpwnam('debian-spamd')
     def factory():
-        yara=Yara(settings.yara_binary,settings.rules.resolve(strict=True),timeout=config['timeout'],purpose='mail') if config['yara_enabled'] else None
+        remaining=min(config['timeout'],deadline()-time.monotonic()) if deadline is not None else config['timeout']
+        if remaining<=0:raise EngineError('Native mail transaction expired before scanning')
+        yara=Yara(settings.yara_binary,settings.rules.resolve(strict=True),timeout=remaining,purpose='mail') if config['yara_enabled'] else None
         from .native_integration import NativeIntegration,enabled
         from .native_clamav import NativeMailClamAV
-        native=(NativeMailClamAV(NativeIntegration(settings).client('mail',timeout=config['timeout'],maximum=65*1024**2))
+        native=(NativeMailClamAV(NativeIntegration(settings).client('mail',timeout=remaining,maximum=65*1024**2))
                 if enabled(settings) else MailClamAV('/run/clamshield-mail-clamd/clamd.sock','/run/clamshield-mail-scan',
-                expected_uid=clam.pw_uid,group=clam.pw_gid,timeout=config['timeout']))
+                expected_uid=clam.pw_uid,group=clam.pw_gid,timeout=remaining))
         return GenerationMailScanner(settings,native,
-            SpamAssassin('/run/clamshield-mail-spamd/spamd.sock',expected_uid=spam.pw_uid,timeout=config['timeout']),
-            yara=yara,timeout=config['timeout'])
+            SpamAssassin('/run/clamshield-mail-spamd/spamd.sock',expected_uid=spam.pw_uid,timeout=remaining),
+            yara=yara,timeout=remaining)
     return factory
 
 
@@ -363,7 +359,8 @@ def serve(settings=None):
         count('started_'+kind)
         try:
             with connection:
-                broker=MailBroker(settings,store,Hestia(settings.hestia,timeout=2),scanner_factory(settings,config))
+                hestia=Hestia(settings.hestia,timeout=None)
+                broker=MailBroker(settings,store,hestia,scanner_factory(settings,config,deadline=lambda:hestia.deadline or float('inf')))
                 count(broker.handle(connection,expected_uid=account.pw_uid,request=request))
                 if broker.last_error:count('error_'+broker.last_error)
         finally:count('finished_'+kind);capacity.release()
@@ -396,7 +393,7 @@ def serve(settings=None):
                 try:connection,_=listener.accept()
                 except socket.timeout:continue
                 request=None
-                try:request=receive(connection,expected_uid=account.pw_uid,expected_binary='/usr/sbin/exim4',timeout=.5)
+                try:request=receive(connection,expected_uid=account.pw_uid,expected_binary='/usr/sbin/exim4')
                 except (OSError,ClamShieldError):pass
                 capacity=reinjections if request is not None and request.protocol.startswith(PROTOCOL) else slots
                 ready=request is not None and (capacity is reinjections or time.monotonic()-maintenance_ok[0]<30)

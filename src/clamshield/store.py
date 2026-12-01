@@ -305,7 +305,7 @@ class Store:
         timeout = 20
         deadline = _DATABASE_DEADLINE.get()
         if deadline is not None:
-            timeout = min(timeout, deadline - time.monotonic())
+            timeout = min(2147483, deadline - time.monotonic())  # SQLite busy_timeout is signed milliseconds.
             if timeout <= 0:
                 raise sqlite3.OperationalError('Database operation time budget is exhausted')
         db = sqlite3.connect(self.path, timeout=timeout)

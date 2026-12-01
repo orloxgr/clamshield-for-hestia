@@ -44,7 +44,7 @@ class RblControls:
         from .rbl_install import RblInstall
         result['installation']=RblInstall(self.settings).status()
         from .rbl_dns import Resolver,DnsError
-        try:result['dns']=dict(servers=[str(row[0]) for row in Resolver.system(timeout=.5,maximum_queries=8).servers],available=True)
+        try:result['dns']=dict(servers=[str(row[0]) for row in Resolver.system(maximum_queries=8).servers],available=True)
         except (DnsError,OSError,ValueError):result['dns']=dict(servers=[],available=False)
         from .rbl_defaults import RblDefaults
         result['initialization']=RblDefaults(self.settings).status()

@@ -6,7 +6,7 @@ An applied receipt proves runtime binding; it does not confer file ownership for
 restoration. Draft Saves never mutate an existing applied message snapshot.
 """
 import fcntl
-from dataclasses import dataclass
+from dataclasses import dataclass,replace
 import hashlib
 import json
 import math
@@ -34,6 +34,17 @@ PLUGIN=Path('/etc/spamassassin/clamshield-rbl.pm')
 SOURCE=Path(__file__).resolve().parents[2]/'tools/rbl-subjects.pm'
 FILENAME='rbl-applied.json'
 PROOF_LIMIT=32768
+
+
+def local_binding(request):
+    """Native non-SMTP/BSMTP input has no incoming SMTP ACL transaction.
+
+    This does not attest a connecting IP or an early native spam result. Only
+    the authenticated bridge and a freshly verified runtime may bind it.
+    """
+    return (type(getattr(request,'flags',None)) is int and request.flags in (0,2,3) and
+        not getattr(request,'native_rbl_revision','') and
+        getattr(request,'native_spam_score',None) is None and not getattr(request,'native_rbl_subjects',''))
 
 
 def replays(value):
@@ -79,6 +90,13 @@ class Applied:
     native_policy: NativePolicy | None = None
     native_uri: UriRules | None = None
     owned_uri: UriRules | None = None
+
+    def context(self,request):
+        if not local_binding(request):return request
+        from .mail_bridge import MailRequest
+        if not isinstance(request,MailRequest):raise AccessDenied('Local RBL binding requires the native bridge envelope')
+        return replace(request,native_rbl_revision=self.snapshot.revision,
+                       native_rbl_eligibility=('exempt',)*len(request.recipients))
 
     def check(self,request,discovery,*,resolver,deadline):
         return self.snapshot.check_discovered(request,discovery,
@@ -223,7 +241,7 @@ class RblRuntime:
     def _capture(self,revision,zones,*,deadline):
         from .mail_adapter import bounded,sha,trusted
         from .mail_bridge import process_start
-        from .mail_scanners import _remaining
+        from .mail_scanners import _remaining,io_timeout
         from .native_spam_safety import NativeSpamSafety
         from .spamassassin import SpamAssassinControls,UNIT
         from .spamassassin_binding import process
@@ -246,7 +264,7 @@ class RblRuntime:
         native=NativeSpamSafety(self.settings);service=native.service(deadline=deadline)
         if not service['active']:raise EngineError('Native SpamAssassin must be active for RBL verification')
         result=bounded(['/usr/bin/systemctl','show',UNIT,'--property=ActiveState,MainPID,Job'],
-                       timeout=min(3,_remaining(deadline)))
+                       timeout=io_timeout(deadline))
         fields=dict(line.split('=',1) for line in result.stdout.decode().splitlines() if '=' in line)
         if (fields.get('ActiveState')!='active' or fields.get('Job','0') not in ('','0') or
                 not re.fullmatch(r'[1-9][0-9]{0,9}',fields.get('MainPID',''))):
@@ -262,7 +280,7 @@ class RblRuntime:
         # Package version binds vendor modules even when the top-level script
         # bytes did not change. No package operation or update is performed.
         version=bounded(['/usr/bin/dpkg-query','-W','-f=${Version}','spamassassin'],
-                        timeout=min(3,_remaining(deadline))).stdout.decode().strip()
+                        timeout=io_timeout(deadline)).stdout.decode().strip()
         if not re.fullmatch(r'[A-Za-z0-9.+:~_-]{1,100}',version):raise EngineError('SpamAssassin package identity is unavailable')
         configuration=dict(native=native.configuration_stamp(deadline=deadline),owned=controls.runtime_stamp(),package=version)
         _remaining(deadline)
@@ -284,7 +302,7 @@ class RblRuntime:
             os.write(fd,payload);fcntl.fcntl(fd,fcntl.F_ADD_SEALS,SEALS)
             native=NativeSpamAssassin().scan(fd,deadline=deadline,rbl_revision=revision,rbl_producer=producer)
             owned=SpamAssassin('/run/clamshield-mail-spamd/spamd.sock',expected_uid=pwd.getpwnam('debian-spamd').pw_uid,
-                              timeout=20).scan(fd,deadline=deadline)
+                              timeout=float('inf')).scan(fd,deadline=deadline)
             process(owned.get('_peer'))
             controls.verify_contributions(owned,proof['configuration']['owned'])
             marker='CLAMSHIELD_RBL_READY_'+revision[:16]
@@ -321,7 +339,7 @@ class RblRuntime:
             if record is None or public(record)['revision']!=expected_revision:
                 raise Conflict('RBL draft changed before activation')
         require_capacity(record,zones,replay=replay,native_policy=native_policy.plan if native_policy else None,uri=uri and {scope:plan.plan for scope,plan in uri.items()})
-        deadline=time.monotonic()+60
+        deadline=float('inf')
         RblAccess(self.settings).require(record)
         before=self._attest(expected_revision,zones,plans,native_policy,uri,deadline=deadline)
         RblAccess(self.settings).require(record)
@@ -376,7 +394,7 @@ class RblRuntime:
             raise Conflict('Restore and prepare a current RBL review before verifying older engine plans')
         plans=replays(prior['replay']);native_policy=NativePolicy(prior['native_policy']);uri=uri_plans(prior['uri'])
         require_capacity(prior['record'],prior['zones'],replay=prior['replay'],native_policy=prior['native_policy'],uri=prior['uri'])
-        before=self._attest(expected_revision,prior['zones'],plans,native_policy,uri,deadline=time.monotonic()+60,frozen=True)
+        before=self._attest(expected_revision,prior['zones'],plans,native_policy,uri,deadline=float('inf'),frozen=True)
         value=receipt(dict(prior,state='active',proof=before))
         if authorize is not None:authorize()
         with self.store.locked() as directory:
@@ -418,7 +436,8 @@ class RblRuntime:
                 type(getattr(request,'peer_start',None)) is not int or request.peer_start<1):
             raise AccessDenied('Applied RBL settings require authenticated native transport')
         with self.store.locked(blocking=False) as directory:value=self._read(directory)
-        if (value is None or value['state']!='active' or value['revision']!=getattr(request,'native_rbl_revision',None)):
+        if (value is None or value['state']!='active' or
+                value['revision']!=getattr(request,'native_rbl_revision',None) and not local_binding(request)):
             raise EngineError('No verified applied RBL snapshot matches the native transaction')
         plans=replays(value.get('replay'))
         native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
@@ -442,7 +461,7 @@ class RblRuntime:
             try:
                 native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
                 uri=uri_plans(value.get('uri'))
-                verified=self.bound_capture(value['revision'],value['zones'],deadline=time.monotonic()+15,
+                verified=self.bound_capture(value['revision'],value['zones'],deadline=float('inf'),
                     replay=replays(value.get('replay')),native_policy=native_policy,uri=uri)==value['proof']
                 with self.store.locked() as directory:verified=verified and self._read(directory)==value
             except (ClamShieldError,OSError,ValueError,subprocess.SubprocessError):pass

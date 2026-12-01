@@ -116,7 +116,7 @@ class Snapshot:
         if (type(request.flags) is not int or request.flags & ~3 or
                 not isinstance(request.authenticated_id, str) or not isinstance(request.remote_ip, str) or
                 type(domains_complete) is not bool or type(deadline) not in (int, float) or
-                not math.isfinite(deadline)):
+                (math.isnan(deadline) or deadline<=0)):
             raise ClamShieldError('Invalid RBL decision context')
         peer = None
         if not request.flags & 1 or request.flags & 2:

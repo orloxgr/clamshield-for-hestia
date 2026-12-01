@@ -84,7 +84,7 @@ def baseline(names,resolver):
 
 
 class NativeGate:
-    def __init__(self,client,resolver,*,exim_uid,root='/var/spool/exim4/scan',timeout=25,delegate=False,control_only=False):
+    def __init__(self,client,resolver,*,exim_uid,root='/var/spool/exim4/scan',timeout=float('inf'),delegate=False,control_only=False):
         self.client,self.resolver=client,resolver
         self.exim_uid,self.root,self.timeout=exim_uid,Path(root),timeout
         self.delegate=delegate
@@ -100,7 +100,7 @@ class NativeGate:
             while len(request)<=4096:
                 remaining=deadline-time.monotonic()
                 if remaining<=0:raise EngineError('Native antivirus request timed out')
-                connection.settimeout(remaining)
+                connection.settimeout(None if remaining==float('inf') else remaining)
                 byte=connection.recv(1)
                 if not byte:raise EngineError('Incomplete native antivirus request')
                 request.extend(byte)
@@ -132,7 +132,8 @@ class NativeGate:
             reply=SCAN_ERROR
             status='error';error=type(exc).__name__
         try:
-            connection.settimeout(max(.01,deadline-time.monotonic()))
+            remaining=deadline-time.monotonic()
+            connection.settimeout(None if remaining==float('inf') else max(0,remaining))
             connection.sendall(reply+terminator)
         except OSError:pass
         return dict(status=status,error=error)

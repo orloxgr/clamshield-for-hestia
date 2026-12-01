@@ -10,8 +10,9 @@ from .errors import EngineError
 from .mail_adapter import bounded
 
 
-def rejection_threshold():
-    result=bounded(['/usr/sbin/exim4','-bP','macro','SPAM_REJECT_SCORE'],timeout=3,check=False)
+def rejection_threshold(*,deadline=None):
+    from .mail_scanners import io_timeout
+    result=bounded(['/usr/sbin/exim4','-bP','macro','SPAM_REJECT_SCORE'],timeout=io_timeout(deadline) if deadline is not None else None,check=False)
     if result.returncode or len(result.stdout)>128:
         raise EngineError('Native spam rejection threshold is unavailable')
     match=re.fullmatch(rb'SPAM_REJECT_SCORE\s*=\s*([0-9]{1,7})\s*',result.stdout)
@@ -21,7 +22,8 @@ def rejection_threshold():
                 revision=hashlib.sha256(result.stdout.strip()).hexdigest())
 
 
-def verify_endpoint():
-    result=bounded(['/usr/sbin/exim4','-bP','spamd_address'],timeout=3,check=False)
+def verify_endpoint(*,deadline=None):
+    from .mail_scanners import io_timeout
+    result=bounded(['/usr/sbin/exim4','-bP','spamd_address'],timeout=io_timeout(deadline) if deadline is not None else None,check=False)
     if result.returncode or len(result.stdout)>128 or not re.fullmatch(rb'spamd_address\s*=\s*127\.0\.0\.1\s+783\s*',result.stdout):
         raise EngineError('Native SpamAssassin endpoint is not the supported verified loopback service')

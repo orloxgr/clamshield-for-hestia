@@ -41,9 +41,8 @@ class UnavailableResolver:
 class MessageRbl:
     def __init__(self,settings,request,*,deadline):
         self.request=request;self.runtime=RblRuntime(settings)
-        # Leave time for decision/custody durability, and bound this stage even
-        # when all engines finished quickly. It runs after independent scanning.
-        self.deadline=min(deadline-4,time.monotonic()+20)
+        self.deadline=deadline
+        self.context=request
         self.required=bool(getattr(request,'native_rbl_revision',''));self.error=None
         self.finished=False;self.early_verified=False
         try:self.required=self.required or self.runtime.required()
@@ -87,10 +86,11 @@ class MessageRbl:
         reason=self.error or 'runtime-unverified';stage='runtime'
         try:
             if self.error:raise EngineError('RBL native context is not bound')
-            limit=min(self.deadline,time.monotonic()+3)
+            limit=self.deadline
             if time.monotonic()>=limit:
                 reason='deadline';raise EngineError('RBL stage time budget is exhausted')
             applied=self.runtime.load(self.request,deadline=limit)
+            self.context=applied.context(self.request)
             revision=applied.snapshot.revision;producer=applied.producer_sha256
             reason='subjects-unverified';subjects=None;source=None;owned_subjects=None;native_subjects=None
             # Even when only the owned score is needed, an earlier native scan
@@ -123,7 +123,7 @@ class MessageRbl:
             if ip_only:source='native-ip-only'
             reason='evaluation-unavailable';stage='evaluation'
             try:
-                resolver=MessageResolver(Resolver.system(timeout=.5,maximum_queries=24))
+                resolver=MessageResolver(Resolver.system(maximum_queries=24))
             except FAILURES:
                 # Emit actual unavailable coverage without network requests.
                 # Dependent !LIST rules still need correction on this path.
@@ -134,12 +134,12 @@ class MessageRbl:
                 # No content engine was requested for these unmanaged recipients.
                 # Domain discovery remains explicitly unavailable, never empty/
                 # clean, while the authenticated peer's native IP policy runs.
-                report=applied.snapshot.check(self.request,domains=None,domains_complete=False,resolver=resolver,deadline=limit)
+                report=applied.snapshot.check(self.context,domains=None,domains_complete=False,resolver=resolver,deadline=limit)
             else:
                 discoveries={}
                 if owned_subjects is not None:discoveries['owned']=owned_subjects
                 if native_subjects is not None and (native is not None or not discoveries):discoveries['native']=native_subjects
-                views=applied.views(self.request,discoveries,resolver=resolver,deadline=limit)
+                views=applied.views(self.context,discoveries,resolver=resolver,deadline=limit)
                 report=views.get('owned',views.get('native'))
             reason='meta-unverified'
             if owned_subjects is not None:
@@ -157,7 +157,7 @@ class MessageRbl:
             scan['rbl_report']=report;scan['rbl_subject_source']=source
             if applied.native_policy is not None:
                 stage='native-policy'
-                states=getattr(self.request,'native_rbl_eligibility',()) or ('unknown',)*len(self.request.recipients)
+                states=getattr(self.context,'native_rbl_eligibility',()) or ('unknown',)*len(self.request.recipients)
                 if (not isinstance(states,tuple) or len(states)!=len(self.request.recipients) or
                         any(state not in ('eligible','exempt','unknown') for state in states)):
                     raise EngineError('Native RBL eligibility does not match the envelope')

@@ -62,8 +62,8 @@ class NativeClamAV(ClamAV):
         self.admission,self.purpose=admission,purpose
 
     @staticmethod
-    def native_identity():
-        pid=subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'--property=MainPID','--value'],timeout=3).decode().strip()
+    def native_identity(*,deadline=None):
+        pid=subprocess.check_output(['/usr/bin/systemctl','show',UNIT,'--property=MainPID','--value'],timeout=None if deadline==float('inf') else max(0,deadline-time.monotonic()) if deadline is not None else 3).decode().strip()
         if not pid.isdigit() or int(pid)<2:raise EngineError('Native ClamAV service is not running')
         birth=process_start(int(pid))
         if not os.path.samefile('/proc/'+pid+'/exe','/usr/sbin/clamd'):
@@ -93,17 +93,18 @@ class NativeClamAV(ClamAV):
         # Distro socket activation preserves PID 1/root as SO_PEERCRED even
         # after clamd accepts the inherited descriptor and drops privileges.
         with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:
-            probe.settimeout(2);probe.connect(str(endpoint))
+            probe.settimeout(None if purpose in ('mail','native-mail') and timeout==float('inf') else timeout if purpose in ('mail','native-mail') else 2);probe.connect(str(endpoint))
             peer_pid,peer_uid,_=struct.unpack('3i',probe.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
-        native=cls.native_identity()
+        native=cls.native_identity(deadline=time.monotonic()+timeout) if purpose in ('mail','native-mail') else cls.native_identity()
         if (peer_pid,peer_uid)!=(1,0) and (peer_uid!=identity.pw_uid or peer_pid!=native[0]):
             raise EngineError('Native ClamAV socket peer is unexpected')
         client=cls(endpoint,directory,expected_uid=peer_uid,group=identity.pw_gid,timeout=timeout,maximum=maximum,
                    admission=admission,purpose=purpose)
         client.identity=native
-        with client.connection(time.monotonic()+2) as connection:
+        probe_deadline=time.monotonic()+(timeout if purpose in ('mail','native-mail') else 2)
+        with client.connection(probe_deadline) as connection:
             connection.sendall(b'zVERSIONCOMMANDS\0')
-            reply=_read(connection,time.monotonic()+2)
+            reply=_read(connection,probe_deadline)
         if b'ALLMATCHSCAN' not in reply:raise EngineError('Native ClamAV lacks all-match protocol support')
         return client
 
@@ -136,7 +137,7 @@ class NativeClamAV(ClamAV):
 
     def version(self):
         try:
-            deadline=time.monotonic()+3
+            deadline=time.monotonic()+(self.timeout if self.purpose in ('mail','native-mail') else 3)
             with self.connection(deadline) as connection:
                 connection.sendall(b'zVERSION\0')
                 value=_read(connection,deadline,maximum=4096).rstrip(b'\0\n').decode('ascii')

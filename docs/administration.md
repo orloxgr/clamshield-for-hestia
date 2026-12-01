@@ -989,10 +989,35 @@ subject marks block removal until their native delivery finishes. An unreadable
 queue also retains the integration for review. This check does not run, resend
 or delete queued messages; unrelated native queued messages do not block removal.
 
-Mail requests bound SQLite lock waits to their request budget, reserving time
-for live owner verification and the native fallback reply. A failed diagnostic
-write cannot hold that reply behind a second lock wait. The database still uses
+Mail requests bind SQLite lock waits to the native transaction deadline. There
+are no separate reserved time slices or shorter ClamShield request budgets. A
+failed diagnostic write cannot hold the native reply behind a second lock wait.
+The database still uses
 FULL synchronous WAL commits; other workers retain their ordinary lock timeout.
+
+Since 1.15.2, DNS checks use Ubuntu's libc resolver and its configured retries,
+timeouts and TCP fallback. The query counter bounds logical lookups; native
+retransmissions remain governed by the server resolver. No 500ms query timeout
+or three-second RBL stage budget is added by ClamShield.
+
+The owned Exim adapter transfers the remaining native `local_scan_timeout` to
+the broker instead of installing its own 30-second socket timer. Expiry preserves
+native delivery and records `native-local-scan-timeout`, with no clean verdict.
+A native disabled timer stays disabled. Distinct administrator mail limits are
+preserved; normal installation retires the former generated `timeout: 25` from
+`/etc/clamshield/mail.json` in favor of `timeout: null`. Other mail choices remain.
+
+Authenticated local submissions and bounces have no incoming SMTP ACL revision.
+They bind to the freshly verified applied RBL recipe and skip incoming-peer IP
+lists. Domain discovery, content, attachment scans and selected handling continue.
+Invalid early spam evidence, a changed runtime or missing transport identity still
+fails verification. This is not a blanket local-mail exemption.
+
+Incomplete decisions retain bounded engine/stage/type/errno diagnostics and
+underlying exception types. Pre-decision failures are correlated by native Exim
+ID in the broker journal; adapter failures name their stage in the native log.
+Neither includes raw exception text, mail content or keyed DNS query names.
+Previously unrecorded failure causes cannot be reconstructed from current settings.
 
 Rule explanations preserve the description returned at scan time. When upstream
 supplies none, new reports retain an explicit missing-description label; the known

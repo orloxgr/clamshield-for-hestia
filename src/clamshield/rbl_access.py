@@ -85,9 +85,9 @@ class RblAccess:
             value['lists'][identifier]=item;self.store._write_json(directory,FILE,value)
         # No lock spans network I/O; a concurrent key Save cannot rewrite the
         # frozen key or make this result current for the new revision.
-        result=dict(item);deadline=time.monotonic()+4;resolver=None
+        result=dict(item);deadline=float('inf');resolver=None
         try:
-            resolver=Resolver.system(timeout=.75,maximum_queries=8)
+            resolver=Resolver.system(maximum_queries=8)
             result['resolver']=resolver_stamp(resolver)
             positive,negative,_source,exact=controls(identifier)
             probes=[('positive',positive),('negative',negative)]
@@ -120,7 +120,7 @@ class RblAccess:
 
     def current(self,identifier,revision):
         """Whether the current endpoint has an unexpired, resolver-bound proof."""
-        try:stamp=resolver_stamp(Resolver.system(timeout=.5,maximum_queries=8))
+        try:stamp=resolver_stamp(Resolver.system(maximum_queries=8))
         except (DnsError,OSError,ValueError):return False
         with self.store.locked() as directory:
             record=self.store._read(directory)
@@ -136,7 +136,7 @@ class RblAccess:
         endpoint. No failed/expired/interrupted control is promoted or retried.
         """
         if previous is None:return
-        try:stamp=resolver_stamp(Resolver.system(timeout=.5,maximum_queries=8))
+        try:stamp=resolver_stamp(Resolver.system(maximum_queries=8))
         except (DnsError,OSError,ValueError):return
         old,new=public(previous)['revision'],public(current)['revision'];now=time.time()
         with self.store.locked() as directory:
@@ -154,7 +154,7 @@ class RblAccess:
         """Activation gate; independent eligibility remains administrator-attested."""
         revision=public(record)['revision'];now=time.time()
         if not any(entry['enabled'] for entry in record['policy']['lists'].values()):return
-        try:resolver=resolver or Resolver.system(timeout=.5,maximum_queries=8)
+        try:resolver=resolver or Resolver.system(maximum_queries=8)
         except (DnsError,OSError,ValueError):raise ClamShieldError('Mail resolver is unavailable for provider access verification') from None
         stamp=resolver_stamp(resolver)
         with self.store.locked() as directory:value=checked(self.store._read_json(directory,FILE))

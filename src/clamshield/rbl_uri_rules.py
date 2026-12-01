@@ -68,7 +68,7 @@ class UriRules:
         return cls(dict(schema=1,aggregation='maximum-per-message',rules=rules))
 
     def evaluate(self,*,revision,hosts,hosts_complete,score_set,enabled,resolver,key,deadline,required=None):
-        if type(deadline) not in (int,float) or not math.isfinite(deadline):raise ClamShieldError('Invalid URL-IP deadline')
+        if type(deadline) not in (int,float) or math.isnan(deadline) or deadline<=0:raise ClamShieldError('Invalid URL-IP deadline')
         resolver=resolver if isinstance(resolver,MessageResolver) else MessageResolver(resolver)
         def lookup(kind,subject):
             before=resolver.sent_queries

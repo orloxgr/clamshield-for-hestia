@@ -5,6 +5,7 @@ unbounded getaddrinfo threads. Positive answers require the exact query and a
 reachable answer owner. DNS transport errors remain separate from not-listed.
 """
 from dataclasses import dataclass
+import ctypes
 import ipaddress
 import os
 from pathlib import Path
@@ -222,7 +223,9 @@ class Resolver:
                 fields = line.split('#', 1)[0].split(';', 1)[0].split()
                 if len(fields) == 2 and fields[0] == 'nameserver':
                     servers.append((fields[1], 53))
-            return cls(servers[:3], **kwargs)
+            # libc owns resolver retries, timeouts, rotation and TCP fallback.
+            # Do not silently replace resolv.conf options with our own budget.
+            return NativeResolver(servers[:3], **kwargs)
         except (OSError, UnicodeError, ValueError):
             raise DnsError('resolver-unavailable') from None
 
@@ -275,6 +278,44 @@ class Resolver:
             if time.monotonic() >= deadline:
                 return Answer('failed', reason='deadline')
         return failure
+
+
+class NativeResolver(Resolver):
+    """Use the distro resolver policy, retaining strict provider reply parsing.
+
+    The logical query budget bounds subjects; native retransmissions are owned
+    by libc. No worker threads or speculative queries are created here.
+    """
+    def __init__(self,servers,*,maximum_queries=24):
+        super().__init__(servers,maximum_queries=maximum_queries)
+        try:
+            library=ctypes.CDLL('libresolv.so.2')
+            self._query=library.res_query
+            self._query.argtypes=(ctypes.c_char_p,ctypes.c_int,ctypes.c_int,ctypes.c_void_p,ctypes.c_int)
+            self._query.restype=ctypes.c_int
+            self._error=getattr(ctypes.CDLL(None),'__h_errno_location')
+            self._error.argtypes=();self._error.restype=ctypes.POINTER(ctypes.c_int)
+        except (OSError,AttributeError):raise DnsError('resolver-unavailable') from None
+
+    def _lookup(self,name,*,deadline,kind):
+        try:
+            question(name,0,kind)  # Validate before passing a name to libc.
+            _left(deadline)
+            if self.queries>=self.maximum_queries:return Answer('failed',reason='query-budget')
+            self.queries+=1;self.sent_queries+=1
+            buffer=ctypes.create_string_buffer(65535)
+            size=self._query((name.rstrip('.')+'.').encode('ascii'),1,kind,buffer,len(buffer))
+            # An expired MTA transaction cannot acquire a later clean verdict.
+            _left(deadline)
+            if size<0:
+                error=self._error().contents.value
+                if error==1:return Answer('not-listed')  # HOST_NOT_FOUND / NXDOMAIN
+                return Answer('failed',reason='no-data' if error==4 else 'dns-unavailable')
+            if size>len(buffer) or size<12:raise DnsError('invalid-reply')
+            packet=buffer.raw[:size]
+            result=parse(packet,name,struct.unpack('!H',packet[:2])[0],kind)
+            return Answer('failed',reason='invalid-reply') if result.state=='truncated' else result
+        except DnsError as exc:return Answer('failed',reason=str(exc))
 
 
 class MessageResolver:

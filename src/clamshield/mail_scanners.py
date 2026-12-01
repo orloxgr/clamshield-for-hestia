@@ -25,6 +25,7 @@ import time
 from .errors import ClamShieldError, EngineError
 from .mail_bridge import SEALS, validate_snapshot, process_start
 from .signature_catalog import validate_origin
+from .mail_diagnostics import failure
 
 MAX_RESPONSE = 256 * 1024
 
@@ -36,10 +37,15 @@ def _remaining(deadline):
     return value
 
 
+def io_timeout(deadline):
+    value=_remaining(deadline)
+    return None if value==float('inf') else value
+
+
 def _read(connection, deadline, maximum=MAX_RESPONSE):
     result = bytearray()
     while True:
-        connection.settimeout(_remaining(deadline))
+        connection.settimeout(io_timeout(deadline))
         block = connection.recv(min(65536, maximum + 1 - len(result)))
         if not block:
             return bytes(result)
@@ -51,7 +57,7 @@ def _read(connection, deadline, maximum=MAX_RESPONSE):
 @contextmanager
 def _connect(path, expected_uid, deadline):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-        connection.settimeout(_remaining(deadline))
+        connection.settimeout(io_timeout(deadline))
         connection.connect(str(path))
         _pid, uid, _gid = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         if uid != expected_uid:
@@ -78,7 +84,7 @@ class SpamAssassin:
     The service configuration must disable user preferences and auto-learning.
     Only an application-selected protected Unix socket is supported.
     """
-    def __init__(self, socket_path, *, expected_uid, timeout=45, report=True):
+    def __init__(self, socket_path, *, expected_uid, timeout=float('inf'), report=True):
         self.socket_path, self.expected_uid, self.timeout = str(socket_path), expected_uid, timeout
         self.report = report
 
@@ -89,12 +95,12 @@ class SpamAssassin:
             with _connect(self.socket_path, self.expected_uid, deadline) as connection:
                 peer_pid, _uid, _gid = struct.unpack('3i', connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
                 peer = dict(pid=peer_pid, birth=process_start(peer_pid))
-                connection.settimeout(_remaining(deadline))
+                connection.settimeout(io_timeout(deadline))
                 operation = 'REPORT' if self.report else 'SYMBOLS'
                 connection.sendall((operation + ' SPAMC/1.5\r\nContent-length: ' + str(info.st_size) + '\r\n\r\n').encode('ascii'))
                 offset = 0
                 while offset < info.st_size:
-                    connection.settimeout(_remaining(deadline))
+                    connection.settimeout(io_timeout(deadline))
                     block = os.pread(fd, min(65536, info.st_size - offset), offset)
                     if not block:
                         raise EngineError('Mail snapshot is incomplete')
@@ -221,7 +227,7 @@ def readable_snapshot(fd, directory, group):
 
 class MailClamAV:
     all_matches=True
-    def __init__(self, socket_path, directory, *, expected_uid, group, timeout=45):
+    def __init__(self, socket_path, directory, *, expected_uid, group, timeout=float('inf')):
         self.socket_path, self.directory = str(socket_path), Path(directory)
         self.expected_uid, self.group, self.timeout = expected_uid, group, timeout
 
@@ -230,7 +236,7 @@ class MailClamAV:
         try:
             with readable_snapshot(fd, self.directory, self.group) as name:
                 with _connect(self.socket_path, self.expected_uid, deadline) as connection:
-                    connection.settimeout(_remaining(deadline))
+                    connection.settimeout(io_timeout(deadline))
                     connection.sendall(b'zALLMATCHSCAN ' + os.fsencode(name) + b'\0')
                     response = _read(connection, deadline)
                 results = self.parse(response, name)
@@ -319,7 +325,7 @@ class MailScanner:
     resolve_signature must come from the active database generation, not names
     supplied by a sender. Uncatalogued signatures are conservatively malware.
     """
-    def __init__(self, clamav, spamassassin, *, resolve_signature=None, yara=None, timeout=25):
+    def __init__(self, clamav, spamassassin, *, resolve_signature=None, yara=None, timeout=float('inf')):
         self.clamav, self.spamassassin, self.yara = clamav, spamassassin, yara
         self.resolve_signature = resolve_signature or (lambda name: {})
         self.timeout = timeout
@@ -339,6 +345,7 @@ class MailScanner:
                                              'provider': 'unclassified', **origin})
         except (EngineError, ClamShieldError, OSError) as exc:
             result['errors'].append(type(exc).__name__)
+            result.setdefault('diagnostics',[]).append(failure(exc,'clamav'))
         try:
             _remaining(deadline)
             spam = self.spamassassin.scan(fd, deadline=deadline)
@@ -352,6 +359,7 @@ class MailScanner:
                 result['spamassassin_revision'] = spam['revision']
         except (EngineError, ClamShieldError, OSError) as exc:
             result['errors'].append(type(exc).__name__)
+            result.setdefault('diagnostics',[]).append(failure(exc,'spamassassin'))
         try:
             if self.yara is not None:
                 seen = set()
@@ -359,8 +367,6 @@ class MailScanner:
 
                 def yara_scan(target):
                     remaining = _remaining(deadline)
-                    if remaining < 1:
-                        raise EngineError('Mail YARA time budget is exhausted')
                     for hit in self.yara.scan('/proc/self/fd/' + str(target), timeout=remaining):
                         detection = {key: value for key, value in dict(hit, category='malware').items() if key in
                             ('engine', 'signature', 'category', 'provider', 'source_id', 'source_version') and value is not None}
@@ -393,5 +399,6 @@ class MailScanner:
         except (EngineError, ClamShieldError, OSError) as exc:
             # Only controlled error types; never include paths/message contents.
             result['errors'].append(type(exc).__name__)
+            result.setdefault('diagnostics',[]).append(failure(exc,'yara'))
         result['elapsed_seconds'] = time.monotonic() - started
         return result

@@ -24,10 +24,12 @@ STATE_LIMIT = 65536
 MAX_PENDING = 32
 MAX_MESSAGES = 128
 FALLBACK = 'ClamShield native delivery fallback; check incomplete'
+FALLBACK_PATTERN=re.escape(FALLBACK)+r'(?: reason=(?:native-local-scan-timeout|native-timer|envelope|snapshot|broker-connect|broker-send|broker-response|broker-protocol|broker-incomplete))?'
+FALLBACK_MESSAGE=re.compile(FALLBACK_PATTERN)
 PREFIX = r'(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: (?P<zone>[+-]\d{4}))? (?P<id>[A-Za-z0-9]{6}-[A-Za-z0-9]{6,16}-[A-Za-z0-9]{2,8}) '
 # Only the fixed owned log record, not subjects, addresses or arbitrary suffixes.
-DIRECT = re.compile(PREFIX + re.escape(FALLBACK))
-WARNING = re.compile(PREFIX + r'(?:H=[^\s()\[\]]{1,255}(?: \([^\s()\[\]]{1,255}\))? \[[0-9a-fA-F:.]{1,64}\](?: U=[A-Za-z0-9_.-]{1,64})? )?Warning: ' + re.escape(FALLBACK))
+DIRECT = re.compile(PREFIX + FALLBACK_PATTERN)
+WARNING = re.compile(PREFIX + r'(?:H=[^\s()\[\]]{1,255}(?: \([^\s()\[\]]{1,255}\))? \[[0-9a-fA-F:.]{1,64}\](?: U=[A-Za-z0-9_.-]{1,64})? )?Warning: ' + FALLBACK_PATTERN)
 REPLY = re.compile(PREFIX + r'ClamShield decision=(?P<decision>[0-47]) event=[0-9a-f]{32}')
 
 

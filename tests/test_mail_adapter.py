@@ -1,4 +1,6 @@
 import io
+import hashlib
+import json
 import os
 import stat
 import time
@@ -45,6 +47,27 @@ class FixtureAdapter(MailAdapter):
 
 
 class MailAdapterTests(unittest.TestCase):
+    def test_code_update_reuses_only_exact_native_proven_headers_without_download(self):
+        with patch('clamshield.mail_adapter.native',return_value=self.native),patch('clamshield.mail_adapter.bounded',self.compiler):
+            candidate=self.adapter.build()
+        generation=self.settings.mail_adapters/candidate['generation'];headers=generation/'headers'
+        write(headers/'config.h','fixture config',0o644)
+        manifest=json.loads((generation/'manifest.json').read_text())
+        proof=dict(package=dict(Package='exim4-dev',Version=self.native['version'],Architecture=self.native['architecture']),
+            package_sha256='b'*64,headers={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in headers.iterdir()})
+        manifest['development']=proof
+        from clamshield.atomic import write_json
+        write_json(generation/'manifest.json',manifest)
+        target=self.root/'next';target.mkdir()
+        with patch('clamshield.mail_adapter.bounded',side_effect=AssertionError('No APT download')):
+            copied,actual=MailAdapter.headers(self.adapter,target,self.native)
+        self.assertEqual(proof,actual)
+        self.assertEqual(set(proof['headers']),{p.name for p in copied.iterdir()})
+        write(headers/'config.h','tampered cache',0o644)
+        other=self.root/'other';other.mkdir()
+        with patch('clamshield.mail_adapter.bounded',side_effect=AssertionError('Tamper must not trigger download')):
+            with self.assertRaisesRegex(EngineError,'header changed'):MailAdapter.headers(self.adapter,other,self.native)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.root=Path(self.temp.name)

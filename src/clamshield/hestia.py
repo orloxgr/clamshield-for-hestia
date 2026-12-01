@@ -35,10 +35,10 @@ class Hestia:
         self.timeout,self.deadline=timeout,deadline
 
     def remaining(self,maximum=None):
-        value=min(self.timeout,maximum or self.timeout)
+        value=float('inf') if self.timeout is None else min(self.timeout,maximum or self.timeout)
         if self.deadline is not None:value=min(value,self.deadline-time.monotonic())
         if value<=0:raise ClamShieldError('Native Hestia request time budget is exhausted')
-        return value
+        return None if value==float('inf') else value
 
     def add_notification(self, owner, topic, notice):
         """Only the Bell worker composes messages; no browser-supplied commands."""

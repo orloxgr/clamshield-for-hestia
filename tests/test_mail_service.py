@@ -17,6 +17,20 @@ from clamshield.errors import EngineError
 
 
 class MailServiceHealthTests(unittest.TestCase):
+    def test_native_timing_replaces_generated_cap_but_keeps_explicit_overrides(self):
+        import tempfile
+        from pathlib import Path
+        from clamshield.mail_service import configuration
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/'mail.json'
+            with patch('clamshield.mail_service.CONFIG',path):
+                self.assertIsNone(configuration()['timeout'])
+                for configured,expected in ((25,None),(None,None),(17,17),(90,90)):
+                    path.write_text(json.dumps(dict(_managed='Managed by clamshield',workers=3,timeout=configured,yara_enabled=False)))
+                    path.chmod(0o600)
+                    value=configuration()
+                    self.assertEqual(expected,value['timeout']);self.assertEqual(3,value['workers']);self.assertFalse(value['yara_enabled'])
+
     def test_hook_timeout_does_not_crash_or_cache_a_false_healthy_result(self):
         timeout=subprocess.TimeoutExpired(['/usr/sbin/exim4','-bP','local_scan_path'],3,output='private message')
         success=subprocess.CompletedProcess([],0,'local_scan_path = /opt/clamshield-mail/local_scan.so\n','')
@@ -43,6 +57,14 @@ class MailServiceHealthTests(unittest.TestCase):
 
 
 class MailBrokerTests(unittest.TestCase):
+    def test_predecision_failure_is_correlated_without_exception_text_or_mail_content(self):
+        broker=self.broker()
+        with patch.object(broker,'plan',side_effect=EngineError('private message and provider key')),self.assertLogs('clamshield.mail_service',level='WARNING') as logs:
+            self.assertEqual((5,'error'),self.exchange(broker))
+        text='\n'.join(logs.output)
+        self.assertIn(self.request.message_id,text);self.assertIn('plan',text);self.assertIn('EngineError',text)
+        self.assertNotIn('private message',text)
+
     request_for=fixtures.MailCustodyTests.request_for
     items=fixtures.MailCustodyTests.items
     capture=fixtures.MailCustodyTests.capture

@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from enum import IntEnum
 import fcntl
 import ipaddress
+import math
 import os
 from pathlib import Path
 import re
@@ -57,6 +58,7 @@ class MailRequest:
     native_rbl_revision: str = ''
     native_rbl_subjects: str = ''
     native_rbl_eligibility: tuple[str, ...] = ()
+    native_deadline: float | None = None
 
     def close(self):
         os.close(self.fd)
@@ -82,7 +84,7 @@ def process_start(pid):
 
 
 def _parse(data, fd):
-    versions=(b'CSMAIL01', b'CSMAIL02', b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06',b'CSMAIL07',b'CSMAIL08',b'CSMAIL09')
+    versions=(b'CSMAIL01', b'CSMAIL02', b'CSMAIL03',b'CSMAIL04',b'CSMAIL05',b'CSMAIL06',b'CSMAIL07',b'CSMAIL08',b'CSMAIL09',b'CSMAIL10')
     if len(data) < 16 or data[:8] not in versions:
         raise ClamShieldError('Invalid mail bridge protocol')
     count, flags = struct.unpack('!II', data[8:16])
@@ -120,13 +122,21 @@ def _parse(data, fd):
     native_mime=field(1) if data[:8] in versions[3:] else ''
     if native_mime not in ('','0','1'):raise ClamShieldError('Invalid native MIME policy observation')
     rbl_revision=field(64) if data[:8] in versions[6:] else ''
-    if data[:8] in versions[6:] and not re.fullmatch(r'[a-f0-9]{64}',rbl_revision):
+    if data[:8] in versions[6:] and not (data[:8]==b'CSMAIL10' and not rbl_revision) and not re.fullmatch(r'[a-f0-9]{64}',rbl_revision):
         raise ClamShieldError('Invalid native RBL delegation revision')
     rbl_subjects=field(8192) if data[:8] in versions[7:] else ''
-    eligibility=field(2048).split(':') if data[:8]==b'CSMAIL09' else ['0']*count
+    eligibility=field(2048).split(':') if data[:8] in versions[8:] else ['0']*count
     if len(eligibility)!=count or any(value not in ('0','1','2') for value in eligibility):
         raise ClamShieldError('Invalid native RBL eligibility vector')
     eligibility=tuple(('unknown','eligible','exempt')[int(value)] for value in eligibility)
+    native_deadline=None
+    if data[:8]==b'CSMAIL10':
+        raw_deadline=field(32)
+        if not re.fullmatch(r'[0-9]{1,16}(?:\.[0-9]{1,9})?',raw_deadline):
+            raise ClamShieldError('Invalid native mail deadline')
+        native_deadline=float(raw_deadline)
+        if not math.isfinite(native_deadline):raise ClamShieldError('Invalid native mail deadline')
+        if native_deadline==0:native_deadline=None  # Native local_scan_timeout is disabled.
     recipients = tuple(field(1024) for _ in range(count))
     if at != len(data) or not re.fullmatch(r'[A-Za-z0-9-]{1,128}', message_id):
         raise ClamShieldError('Invalid mail bridge envelope framing')
@@ -142,10 +152,10 @@ def _parse(data, fd):
                        native_dnsbl_zone=native_dnsbl_zone,native_dnsbl_value=native_dnsbl_value,native_mime_blocked=native_mime=='1',
                        fallback_tags_supported=data[:8] in versions[4:],
                        native_custody_supported=data[:8] in versions[5:],native_rbl_revision=rbl_revision,native_rbl_subjects=rbl_subjects,
-                       native_rbl_eligibility=eligibility)
+                       native_rbl_eligibility=eligibility,native_deadline=native_deadline)
 
 
-def receive(connection, *, expected_uid, expected_binary, timeout=30):
+def receive(connection, *, expected_uid, expected_binary, timeout=None):
     """Authenticate native Exim, then receive exactly one immutable message FD.
 
     The caller owns request.fd on success. Every received FD is closed on any

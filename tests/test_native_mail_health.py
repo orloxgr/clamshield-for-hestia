@@ -18,6 +18,16 @@ from clamshield.store import Store
 
 
 class NativeMailHealthTests(unittest.TestCase):
+    def test_diagnostic_suffix_remains_a_strict_fallback_marker(self):
+        from clamshield.native_mail_health import FALLBACK_MESSAGE
+        for reason in ('native-local-scan-timeout','broker-response','broker-connect','broker-incomplete'):
+            marker=FALLBACK+' reason='+reason
+            self.assertTrue(FALLBACK_MESSAGE.fullmatch(marker))
+            line=self.line().rstrip(b'\n').replace(FALLBACK.encode(),marker.encode())
+            self.assertEqual('fallback',NativeMailHealth.parse(line,ZoneInfo('UTC'))[0])
+        for reason in ('mail content','private-key.example','broker-response extra'):
+            self.assertIsNone(FALLBACK_MESSAGE.fullmatch(FALLBACK+' reason='+reason))
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

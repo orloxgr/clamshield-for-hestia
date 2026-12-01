@@ -69,13 +69,13 @@ def handle_request(settings,manager,connection,exim_uid):
     from .signatures import Signatures
     class NativeStatus:
         maximum=80*1024**2
-        def version(self):return manager.client('native-mail',timeout=25,maximum=self.maximum,transition=True).version()
+        def version(self):return manager.client('native-mail',timeout=float('inf'),maximum=self.maximum,transition=True).version()
     if policy_hook_configured(settings):
         NativeGate(NativeStatus(),None,exim_uid=exim_uid,delegate=True).handle(connection)
         return
     try:
         with engine_lock(settings):
-            native=manager.client('native-mail',timeout=25,maximum=80*1024**2,transition=True)
+            native=manager.client('native-mail',timeout=float('inf'),maximum=80*1024**2,transition=True)
             signatures=Signatures(settings);manifest=signatures.manifest()
             if manifest is None or manifest.get('engine_mode')!='native-shared':
                 raise EngineError('Native baseline signature generation is not pinned')

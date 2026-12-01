@@ -147,6 +147,25 @@ class RuntimeTests(unittest.TestCase):
         return SimpleNamespace(**(dict(peer_pid=os.getpid(),peer_start=1,native_rbl_revision=self.saved['revision'],
             flags=1,authenticated_id='',remote_ip='8.8.8.8')|changes))
 
+    def test_missing_smtp_revision_only_binds_verified_native_local_input(self):
+        from clamshield.mail_bridge import MailRequest
+        from dataclasses import replace
+        self.activate()
+        local=MailRequest('local-control','', '', '', 'local',('inbox@example.test',),0,99,
+                          peer_pid=os.getpid(),peer_start=1)
+        for flags in (0,2,3):
+            request=replace(local,flags=flags)
+            applied=self.runtime.load(request,deadline=float('inf'))
+            context=applied.context(request)
+            self.assertEqual(self.saved['revision'],context.native_rbl_revision)
+            self.assertEqual(('exempt',),context.native_rbl_eligibility)
+            self.assertEqual('',request.native_rbl_revision)
+        for request in (replace(local,flags=1),replace(local,native_spam_score=0),
+                        replace(local,native_rbl_subjects='unbound'),replace(local,native_rbl_revision='f'*64)):
+            with self.assertRaises(EngineError):self.runtime.load(request,deadline=float('inf'))
+        self.runtime.observed['files']['fixture-config']='f'*64
+        with self.assertRaises(EngineError):self.runtime.load(local,deadline=float('inf'))
+
     def test_saved_draft_is_not_applied_until_both_probes_and_capture_stability_pass(self):
         self.assertEqual({'state':'not-applied','verified':False},self.runtime.status())
         with self.assertRaises(EngineError):self.runtime.load(self.request(),deadline=time.monotonic()+2)

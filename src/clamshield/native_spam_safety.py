@@ -84,9 +84,9 @@ class NativeSpamSafety:
         return value
 
     def service(self,*,deadline=None):
-        from .mail_scanners import _remaining
+        from .mail_scanners import io_timeout
         for unit in ('spamd.service','spamassassin.service'):
-            result=subprocess.run(['/usr/bin/systemctl','show',unit,'--property=ActiveState,MainPID,ControlGroup,LoadState,Job'],capture_output=True,text=True,timeout=min(3,_remaining(deadline)) if deadline is not None else 3)
+            result=subprocess.run(['/usr/bin/systemctl','show',unit,'--property=ActiveState,MainPID,ControlGroup,LoadState,Job'],capture_output=True,text=True,timeout=io_timeout(deadline) if deadline is not None else 3)
             if len(result.stdout)>4096:raise EngineError('Native SpamAssassin state is unavailable')
             value=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
             if result.returncode and value.get('LoadState')!='not-found':raise EngineError('Native SpamAssassin state is unavailable')

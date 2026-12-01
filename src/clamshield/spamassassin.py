@@ -352,14 +352,15 @@ class SpamAssassinControls:
         fd = os.memfd_create('clamshield-spamd-probe', os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
         try:
             os.write(fd, payload); fcntl.fcntl(fd, fcntl.F_ADD_SEALS, SEALS)
-            deadline = min(deadline if deadline is not None else float('inf'), time.monotonic() + 30)
+            message_probe=deadline is not None
+            deadline = deadline if deadline is not None else time.monotonic()+30
             engine = SpamAssassin('/run/clamshield-mail-spamd/spamd.sock',
-                                 expected_uid=pwd.getpwnam('debian-spamd').pw_uid, timeout=20, report=not legacy)
+                                 expected_uid=pwd.getpwnam('debian-spamd').pw_uid, timeout=float('inf'), report=not legacy)
             while True:
                 try:
                     report = engine.scan(fd, deadline=deadline)
                 except EngineError:
-                    if time.monotonic() >= deadline:
+                    if message_probe or time.monotonic() >= deadline:
                         raise
                     time.sleep(.2)
                     continue

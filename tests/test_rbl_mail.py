@@ -190,6 +190,35 @@ class MessageRblTests(unittest.TestCase):
 
     def message(self):return MessageRbl(None,self.request,deadline=time.monotonic()+25)
 
+    def test_local_message_skips_peer_ip_but_keeps_domain_content_and_malware(self):
+        from clamshield.mail_bridge import MailRequest
+        for flags in (0,2,3):
+            with self.subTest(flags=flags):
+                self.request=MailRequest('native-local','', '', '', 'local',('inbox@example.test',),flags,99,
+                                         peer_pid=123,peer_start=1)
+                current=policy('psbl','spamcop','spamhaus-dbl')
+                self.runtime.load.return_value=Applied(Snapshot(current,{'spamhaus':'fixture-key'},REVISION),'b'*64)
+                self.subjects['domains']=['example.com']
+                scan=deepcopy(self.scan);scan['detections']=[dict(engine='clamav',signature='Inert',category='malware')]
+                with DnsFixture(lambda data,*_:reply(data,['127.0.1.2'])) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()):
+                    message=self.message();message.finish(scan,None)
+                self.assertNotIn('rbl_error',scan)
+                self.assertEqual('local-submission',scan['rbl_report']['context']['peer_status'])
+                self.assertEqual(1,len(dns.events));self.assertIn('.dbl.dq.spamhaus.net',dns.events[0][1])
+                self.assertEqual(1.5,scan['spam_score']);self.assertEqual(1,len(scan['detections']))
+                self.assertEqual('',self.request.native_rbl_revision)
+                self.assertEqual(('exempt',),message.context.native_rbl_eligibility)
+
+    def test_runtime_verification_and_slow_dns_share_the_original_native_deadline(self):
+        deadline=time.monotonic()+120
+        message=MessageRbl(None,self.request,deadline=deadline)
+        def delayed(data,*_):time.sleep(.65);return reply(data,['127.0.0.2'])
+        with DnsFixture(delayed) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=__import__('clamshield.rbl_dns',fromlist=['Resolver']).Resolver([dns.address],timeout=2)):
+            message.finish(self.scan,None)
+        self.assertEqual(deadline,message.deadline)
+        self.assertEqual(deadline,self.runtime.load.call_args.kwargs['deadline'])
+        self.assertTrue(self.scan['complete']);self.assertEqual(2.7,self.scan['rbl_report']['score'])
+
     def test_one_real_query_and_separate_content_score_with_no_repeat(self):
         with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
                 patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):

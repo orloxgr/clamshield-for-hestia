@@ -1,6 +1,7 @@
 """Kernel peer/process identity and fixed owned-daemon launch contract."""
 import hashlib
 import logging
+import re
 from pathlib import Path
 
 from .errors import EngineError
@@ -11,8 +12,7 @@ ARGUMENTS = ['--socketpath=/run/clamshield-mail-spamd/spamd.sock', '--socketmode
              '--nouser-config', '--max-children=2', '--min-children=1', '--min-spare=1',
              '--max-spare=2', '--helper-home-dir=/var/lib/clamshield-spamd',
              '--cf=bayes_auto_learn 0', '--cf=use_bayes 0',
-             '--cf=include /etc/clamshield/spamassassin/active.cf',
-             '--timeout-child=20', '--timeout-tcp=5']
+             '--cf=include /etc/clamshield/spamassassin/active.cf']
 EXTRA = {'--local', '-L', '--ipv4-only', '--ipv4', '-4', '--ipv6', '-6'}
 
 
@@ -25,7 +25,10 @@ def commandline(arguments):
         values = arguments[1:]
     else:
         raise EngineError('SpamAssassin is not using the owned launch contract')
-    if values[:len(ARGUMENTS)] != ARGUMENTS or any(value not in EXTRA for value in values[len(ARGUMENTS):]):
+    extra=values[len(ARGUMENTS):]
+    timing=[value.split('=',1)[0] for value in extra if re.fullmatch(r'--timeout-(?:child|tcp)=[0-9]{1,6}',value)]
+    if (values[:len(ARGUMENTS)] != ARGUMENTS or len(timing)!=len(set(timing)) or
+            any(value not in EXTRA and not re.fullmatch(r'--timeout-(?:child|tcp)=[0-9]{1,6}',value) for value in extra)):
         raise EngineError('SpamAssassin launch options can override validated settings')
     return '--local' in values or '-L' in values
 

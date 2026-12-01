@@ -16,7 +16,7 @@ from . import signature_profiles as profiles
 
 
 class GenerationMailScanner:
-    def __init__(self, settings, clamav, spamassassin, *, yara=None, timeout=25):
+    def __init__(self, settings, clamav, spamassassin, *, yara=None, timeout=float('inf')):
         self.settings, self.clamav, self.spamassassin = settings, clamav, spamassassin
         self.yara, self.timeout = yara, timeout
 
@@ -92,4 +92,6 @@ class GenerationMailScanner:
                     result['spamassassin_revision'] = spam_config['revision']
                 return result
         except (OSError, ClamShieldError, ValueError, KeyError) as exc:
-            return dict(complete=False, sha256=digest_snapshot(fd), spam_score=None, spam_symbols=[], detections=[], errors=[type(exc).__name__])
+            from .mail_diagnostics import failure
+            return dict(complete=False, sha256=digest_snapshot(fd), spam_score=None, spam_symbols=[], detections=[],
+                        errors=[type(exc).__name__],diagnostics=[failure(exc,'generation')])

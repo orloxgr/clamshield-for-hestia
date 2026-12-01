@@ -10,6 +10,9 @@
 #include <string.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <signal.h>
+#include <poll.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -28,9 +31,42 @@
 #define CS_HEADERS_MAX (1024 * 1024)
 #define CS_RECIPIENTS_MAX 1000
 #define CS_RBL_SUBJECTS_MAX 8192
-#ifndef CS_TIMEOUT_SECONDS
-#define CS_TIMEOUT_SECONDS 30
-#endif
+/* Exim arms its configured local_scan_timeout before invoking this API.
+ * Reuse that timer; never install a second, shorter ClamShield timer. Its
+ * expiry must leave the original message in native custody, not return 451. */
+static volatile sig_atomic_t native_expired;
+static void native_alarm(int signal_number)
+{
+  (void)signal_number;
+  native_expired = 1;
+}
+
+static double monotonic_now(void)
+{
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now)) return -1;
+  return (double)now.tv_sec + (double)now.tv_nsec / 1000000000.0;
+}
+
+static int native_wait(int fd, short events, double deadline)
+{
+  while (!native_expired) {
+    struct timespec left, *limit = NULL;
+    if (deadline > 0) {
+      double seconds = deadline - monotonic_now();
+      if (seconds <= 0) { native_expired = 1; return -1; }
+      left.tv_sec = (time_t)seconds;
+      left.tv_nsec = (long)((seconds - (double)left.tv_sec) * 1000000000.0);
+      limit = &left;
+    }
+    struct pollfd item = {.fd = fd, .events = events};
+    int ready = ppoll(&item, 1, limit, NULL);
+    if (ready > 0) return native_expired ? -1 : 0;
+    if (ready == 0) { native_expired = 1; return -1; }
+    if (errno != EINTR) return -1;
+  }
+  return -1;
+}
 
 int local_scan_version_major(void) { return LOCAL_SCAN_ABI_VERSION_MAJOR; }
 int local_scan_version_minor(void) { return LOCAL_SCAN_ABI_VERSION_MINOR; }
@@ -39,6 +75,7 @@ static int write_all(int fd, const void *data, size_t size)
 {
   const unsigned char *p = data;
   while (size) {
+    if (native_expired) return -1;
     ssize_t n = write(fd, p, size);
     if (n < 0 && errno == EINTR) continue;
     if (n <= 0) return -1;
@@ -69,6 +106,7 @@ static int message_snapshot(int body)
   unsigned char buffer[65536];
   off_t at = offset;
   while (at < before.st_size) {
+    if (native_expired) goto fail;
     size_t want = (size_t)(before.st_size - at);
     if (want > sizeof(buffer)) want = sizeof(buffer);
     ssize_t n = pread(body, buffer, want, at);
@@ -188,11 +226,26 @@ int local_scan(int body, uschar **return_text)
 {
   int out = -1, connection = -1, result = LOCAL_SCAN_ACCEPT, fallback = 1;
   unsigned char *request = NULL;
+  struct sigaction previous_alarm, action = {.sa_handler = native_alarm};
+  struct itimerval timer;
+  int alarm_owned = 0;
+  double deadline = 0;
+  const char *phase = "native-timer";
+  native_expired = 0;
+  sigemptyset(&action.sa_mask);
+  if (getitimer(ITIMER_REAL, &timer)) goto done;
+  if (timer.it_value.tv_sec || timer.it_value.tv_usec) {
+    double now = monotonic_now();
+    if (now < 0 || sigaction(SIGALRM, &action, &previous_alarm)) goto done;
+    alarm_owned = 1;
+    deadline = now + (double)timer.it_value.tv_sec + (double)timer.it_value.tv_usec / 1000000.0;
+  }
+  phase = "envelope";
   *return_text = US"ClamShield mail check unavailable; please retry";
   if (recipients_count < 1 || recipients_count > CS_RECIPIENTS_MAX) goto done;
   request = malloc(CS_METADATA_MAX);
   if (!request) goto done;
-  memcpy(request, "CSMAIL06", 8);
+  memcpy(request, "CSMAIL10", 8);
   uint32_t count = htonl((uint32_t)recipients_count);
   uint32_t flags = htonl((smtp_input ? 1u : 0u) | (smtp_batched_input ? 2u : 0u));
   memcpy(request + 8, &count, 4);
@@ -212,12 +265,11 @@ int local_scan(int body, uschar **return_text)
    * Repeated/conflicting RCPT observations stay unknown for that address. */
   const uschar *rbl_eligibility = expand_string(US"${map{$recipients_list}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_unknown}{0}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_eligible}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_exempt}{0}{1}}}{${if inlisti{$item}{$acl_m_clamshield_rbl_native_exempt}{2}{0}}}}}}}}");
   int rbl_delegated = rbl_revision && *rbl_revision;
-  /* Legacy ACLs keep exactly protocol 06. Delegation is a native ACL fact,
-   * never an RFC822 header or sender-supplied assertion. */
+  /* Delegation remains a native ACL fact. Local messages have no SMTP ACL
+   * revision; the authenticated broker verifies their current runtime instead. */
   char rbl_subjects[CS_RBL_SUBJECTS_MAX + 1];
   rbl_subjects[0] = '\0';
   if (rbl_delegated) {
-    memcpy(request, "CSMAIL09", 8);
     native_rbl_subjects(expand_string(US"$spam_report"), rbl_subjects);
   }
   if (!authenticated ||
@@ -230,18 +282,21 @@ int local_scan(int body, uschar **return_text)
       append_string(request, &used, native_dnsbl_zone, 256) ||
       append_string(request, &used, native_dnsbl_value, 2048) ||
       append_string(request, &used, native_mime_blocked, 1)) goto done;
-  if (rbl_delegated && append_string(request, &used, rbl_revision, 64)) goto done;
-  if (rbl_delegated && append_string(request, &used, (const uschar *)rbl_subjects, CS_RBL_SUBJECTS_MAX)) goto done;
-  if (rbl_delegated && (!rbl_eligibility || append_string(request, &used, rbl_eligibility, 2048))) goto done;
+  char native_deadline[32];
+  snprintf(native_deadline, sizeof(native_deadline), "%.9f", deadline);
+  if (append_string(request, &used, rbl_revision, 64) ||
+      append_string(request, &used, (const uschar *)rbl_subjects, CS_RBL_SUBJECTS_MAX) ||
+      !rbl_eligibility || append_string(request, &used, rbl_eligibility, 2048) ||
+      append_string(request, &used, (const uschar *)native_deadline, 32)) goto done;
   for (int i = 0; i < recipients_count; ++i)
     if (append_string(request, &used, recipients_list[i].address, 1024)) goto done;
+  phase = "snapshot";
   out = message_snapshot(body);
   if (out < 0) goto done;
-  connection = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+  if (native_expired) goto done;
+  phase = "broker-connect";
+  connection = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
   if (connection < 0) goto done;
-  struct timeval timeout = {.tv_sec = CS_TIMEOUT_SECONDS, .tv_usec = 0};
-  if (setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
-      setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout))) goto done;
   struct sockaddr_un address = {.sun_family = AF_UNIX};
   if (sizeof(CS_SOCKET_PATH) > sizeof(address.sun_path)) goto done;
   memcpy(address.sun_path, CS_SOCKET_PATH, sizeof(CS_SOCKET_PATH));
@@ -262,12 +317,20 @@ int local_scan(int body, uschar **return_text)
   c->cmsg_len = CMSG_LEN(sizeof(int));
   memcpy(CMSG_DATA(c), &out, sizeof(int));
   ssize_t sent;
-  do { sent = sendmsg(connection, &message, MSG_NOSIGNAL); } while (sent < 0 && errno == EINTR);
+  phase = "broker-send";
+  do {
+    if (native_wait(connection, POLLOUT, deadline)) goto done;
+    sent = sendmsg(connection, &message, MSG_NOSIGNAL);
+  } while (sent < 0 && (errno == EINTR || errno == EAGAIN));
   if (sent < 0 || (size_t)sent != used) goto done;
   unsigned char response[49 + CS_RECIPIENTS_MAX];
   ssize_t received;
-  do { received = recv(connection, response, sizeof(response), 0); }
-  while (received < 0 && errno == EINTR);
+  phase = "broker-response";
+  do {
+    if (native_wait(connection, POLLIN, deadline)) goto done;
+    received = recv(connection, response, sizeof(response), 0);
+  } while (received < 0 && (errno == EINTR || errno == EAGAIN));
+  phase = "broker-protocol";
   if (received < 44 || memcmp(response, "CSMRSP01", 8)) goto done;
   uint32_t decision;
   memcpy(&decision, response + 8, 4);
@@ -295,6 +358,7 @@ int local_scan(int body, uschar **return_text)
   event[32] = '\0';
   log_write(0, LOG_MAIN, "ClamShield decision=%u event=%s", decision, event);
   fallback = decision == 5 || decision == 6;
+  phase = "broker-incomplete";
   if (decision == 0) {
     *return_text = NULL;
     result = LOCAL_SCAN_ACCEPT;
@@ -344,11 +408,12 @@ done:
      * recipient and the spool. This is an incomplete check, never a clean scan.
      * An exact native log marker also prevents an uncertain broker capture
      * from later being committed and delivered a second time. */
-    log_write(0, LOG_MAIN, "ClamShield native delivery fallback; check incomplete");
+    log_write(0, LOG_MAIN, "ClamShield native delivery fallback; check incomplete reason=%s", native_expired ? "native-local-scan-timeout" : phase);
     *return_text = NULL;
   }
   if (connection >= 0) close(connection);
   if (out >= 0) close(out);
   free(request);
+  if (alarm_owned) sigaction(SIGALRM, &previous_alarm, NULL);
   return result;
 }

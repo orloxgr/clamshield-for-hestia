@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.15.2
+
+- Follow the system resolver's DNS timeout/retry policy and Exim's actual native
+  local-scan timer. Remove generated per-query, RBL-stage, broker and adapter caps;
+  preserve distinct administrator overrides. Native timer expiry keeps original
+  delivery and prevents uncertain custody from creating a second submission.
+- Bind authenticated local mail and bounces to the verified applied RBL recipe
+  without inventing an SMTP ACL revision. Skip incoming-peer IP lists while
+  retaining independent domain, content and attachment checks.
+- Retain bounded engine failure causes in the existing message decision and log
+  adapter fallback stages and correlated broker failures without message content,
+  private paths, provider keys or raw exception text.
+- Reuse hash-verified APT development headers from the selected adapter when the
+  installed Exim binary/package is unchanged; code-only updates no longer require
+  downloading the identical headers again. Changed/tampered caches are refused.
+
 ## 1.15.1
 
 - Fix SpamRATS Spam connection validation by using its category-specific positive

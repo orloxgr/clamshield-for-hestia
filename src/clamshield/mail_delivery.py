@@ -237,7 +237,8 @@ class NativeExim:
             if message==expected:hook=True
             elif re.fullmatch(rb'ClamShield decision=[0-7] event=[0-9a-f]{32}',message):conflicting=True
             if message==f'ClamShield native custody routing prepared event={event}'.encode():prepared=True
-            if message==b'ClamShield native delivery fallback; check incomplete':fallback=True
+            from .native_mail_health import FALLBACK_MESSAGE
+            if FALLBACK_MESSAGE.fullmatch(message.decode('ascii',errors='replace')):fallback=True
             if message.startswith(b'<= '):received=True
             if (message.startswith(b'F=') and re.search(rb' (?:temporarily )?rejected by local_scan\(\): (?:ClamShield mail check unavailable; please retry|Message rejected by ClamShield policy)$',message)):
                 rejected=True

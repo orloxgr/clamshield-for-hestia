@@ -131,6 +131,10 @@ def evaluate(policy, scan, *, sender, sha256, now=None, native_dnsbl=None):
     if (not isinstance(scan, dict) or not isinstance(scan.get('detections'), list) or len(scan['detections']) > 2000):
         return incomplete()
     complete = scan.get('complete') is True and not scan.get('errors')
+    if 'diagnostics' in scan:
+        from .mail_diagnostics import valid
+        if isinstance(scan['diagnostics'],list) and len(scan['diagnostics'])<=3 and all(valid(item) for item in scan['diagnostics']):
+            base['scan_diagnostics']=deepcopy(scan['diagnostics'])
     if 'rbl_error' in scan:
         from .rbl_mail import valid_error
         error=scan['rbl_error'];complete=False
