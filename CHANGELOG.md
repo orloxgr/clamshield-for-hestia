@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.15.4
+
+- Recover committed mail refreshes left by 1.15.2/1.15.3 during the normal root
+  update, before publishing code. Use the corrected lifecycle controller with
+  installed dependencies, adapter sources, templates and generation identity.
+- Revalidate a ctime-only native ClamAV configuration change against its complete
+  owned byte receipt and the loaded signature canary. Reject changed content,
+  replaced files, unsafe permissions and concurrent changes; preserve settings.
+
 ## 1.15.3
 
 - Prepare scanners while native Exim listeners remain up, and restore the service

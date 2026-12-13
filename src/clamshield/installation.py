@@ -262,16 +262,22 @@ class Installation:
     def recover_mail_configuration(self):
         path=self.settings.state/'mail-integration-journal.json'
         if not path.exists() and not path.is_symlink():return None
-        self.read(path);release=self.target.resolve();self.code(release)
+        pending=self.read(path);release=self.target.resolve();self.code(release)
         # Recovery must agree with the still-installed broker, adapter source
         # and guard templates, rather than importing the unpublished checkout.
         script=('import sys,json;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
-                'from clamshield.settings import Settings;from clamshield.store import Store;'
+                'import clamshield;from clamshield.settings import Settings;from clamshield.store import Store;'
                 'from clamshield.hestia import Hestia;from clamshield.mail_integration import MailIntegration;'
                 'settings=Settings(state=Path(sys.argv[2]),hestia=Path(sys.argv[3]));'
-                'print(json.dumps(MailIntegration(settings,Store(settings.database),Hestia(settings.hestia)).recover()))')
+                'compat=sys.argv[4]=="refresh" and getattr(clamshield,"__version__",None) in ("1.15.2","1.15.3");'
+                'result=(__import__("runpy").run_path(sys.argv[5])["recover"](settings,sys.argv[6]) if compat else '
+                'MailIntegration(settings,Store(settings.database),Hestia(settings.hestia)).recover());'
+                'print(json.dumps(result))')
+        source=Path(__file__).resolve().parent
+        action='refresh' if pending.get('action')=='refresh' and pending.get('committed') is True else ''
         result=subprocess.run(['/usr/bin/python3','-I','-B','-c',script,str(release/'src'),
-                               str(self.settings.state),str(self.settings.hestia)],capture_output=True,check=True)
+                               str(self.settings.state),str(self.settings.hestia),action,
+                               str(source/'installer_mail_recovery.py'),str(source/'mail_integration.py')],capture_output=True,check=True)
         value=json.loads(result.stdout)
         if not isinstance(value,dict) or value.get('recovered') is not True or path.exists() or path.is_symlink():
             raise Conflict('Installed mail integration recovery did not finish before code publication')

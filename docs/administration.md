@@ -1088,3 +1088,16 @@ that position; a later allow still invalidates delegation. Unrelated restriction
 are preserved. Provider credentials remain in root-private settings. The
 filesystem must support Linux POSIX access ACLs; failure stops the explicit
 transition for review rather than relaxing permissions.
+
+
+### Updating after an interrupted mail refresh
+
+The normal root installer recovers a committed refresh left by 1.15.2 or 1.15.3
+before publishing the new release. No separate recovery script or flag is needed.
+The compatibility controller retains the installed adapter/template identity and
+validates the original snapshots and recorded mutation intents. A ctime-only
+native configuration change is accepted only when the file identity, complete
+owned bytes, safe metadata, required directives and loaded signature generation
+are verified. Changed bytes or foreign runtime files stop the update for review;
+they are not adopted or overwritten. Existing provider choices and queued mail
+are retained. An interrupted update can be resumed with the same installer.
