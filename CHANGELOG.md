@@ -6,6 +6,7 @@
   scanning. Clean SMTP no longer requires private custody or reinjection.
 - Publish immutable adapter generations and reload Exim without stopping its
   listener or SMTP children. Disable/removal no longer have a native-stop window.
+  A native listener already stopped by an older failure is started during recovery.
 - Remove the independent 30-second native submission cap. Continue committed,
   known-unsubmitted deliveries during capture refresh/recovery and retain their
   original identity, bytes and exactly-once handoff checks.

@@ -1107,7 +1107,8 @@ are retained. An interrupted update can be resumed with the same installer.
 
 Refresh and disable reload Exim without stopping its listener or existing SMTP
 connections. Each connection keeps its immutable adapter library; publication does
-not replace the library underneath an older connection. An ordinary unmodified
+not replace the library underneath an older connection. A native listener already
+stopped by a previous failure is started during recovery. An ordinary unmodified
 Deliver decision keeps the original native envelope, without private custody or
 reinjection. Already committed deliveries can finish during a pending refresh.
 

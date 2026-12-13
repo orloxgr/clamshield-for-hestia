@@ -228,7 +228,8 @@ class MailIntegration:
         Each published adapter uses its immutable generation path, so an old
         receiver never loads new ABI bytes through a replaced shared filename.
         """
-        self.system('reload','exim4.service')
+        active=self.system('is-active','--quiet','exim4.service',check=False).returncode==0
+        self.system('reload' if active else 'start','exim4.service')
         if self.system('is-active','--quiet','exim4.service',check=False).returncode:
             raise EngineError('Native Exim reload failed; inspect the native service')
 

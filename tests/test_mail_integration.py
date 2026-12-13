@@ -172,13 +172,23 @@ class IntegrationTests(unittest.TestCase):
     def test_native_restart_targets_exim_and_checks_resulting_service_health(self):
         controller=MailIntegration(Settings(),None,None)
         success=subprocess.CompletedProcess([],0,b'',b'')
-        with patch('clamshield.mail_integration.subprocess.run',side_effect=[success,success]) as run:
+        with patch('clamshield.mail_integration.subprocess.run',side_effect=[success,success,success]) as run:
             controller.restart_native()
-        self.assertEqual(['/usr/bin/systemctl','reload','exim4.service'],run.call_args_list[0].args[0])
-        self.assertEqual(['/usr/bin/systemctl','is-active','--quiet','exim4.service'],run.call_args_list[1].args[0])
-        for replies in ([subprocess.CompletedProcess([],1,b'',b'')],[success,subprocess.CompletedProcess([],1,b'',b'')]):
+        self.assertEqual(['/usr/bin/systemctl','is-active','--quiet','exim4.service'],run.call_args_list[0].args[0])
+        self.assertEqual(['/usr/bin/systemctl','reload','exim4.service'],run.call_args_list[1].args[0])
+        self.assertEqual(['/usr/bin/systemctl','is-active','--quiet','exim4.service'],run.call_args_list[2].args[0])
+        failed=subprocess.CompletedProcess([],1,b'',b'')
+        for replies in ([success,failed],[success,success,failed],[failed,failed],[failed,success,failed]):
             with patch('clamshield.mail_integration.subprocess.run',side_effect=replies):
                 with self.assertRaises(EngineError):controller.restart_native()
+
+    def test_preexisting_native_outage_is_started_without_restart_or_stop(self):
+        controller=MailIntegration(Settings(),None,None)
+        inactive=subprocess.CompletedProcess([],3,b'',b'');success=subprocess.CompletedProcess([],0,b'',b'')
+        with patch('clamshield.mail_integration.subprocess.run',side_effect=[inactive,success,success]) as run:
+            controller.restart_native()
+        self.assertEqual(['/usr/bin/systemctl','start','exim4.service'],run.call_args_list[1].args[0])
+        self.assertFalse(any('stop' in call.args[0] or 'restart' in call.args[0] for call in run.call_args_list))
 
     def setUp(self):
         verification=patch('clamshield.rbl_verification.RblVerification')
