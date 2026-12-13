@@ -1,5 +1,15 @@
 # Administration
 
+Mail integration refresh failure retains its recovery journal and starts native
+Exim again. New native delivery continues with an incomplete ClamShield check;
+retained custody is not submitted a second time. Failed automatic refresh or
+recovery waits for explicit administrator review rather than repeatedly stopping
+services. After resolving the reported scanner/configuration problem, use
+Recover interrupted transition in Email settings / Mail integration. A successful
+explicit recovery or refresh clears that pause. Older journals containing repeated
+identical mutation intents are validated and deduplicated; foreign runtime files
+and excessive distinct intents still require review.
+
 ## Installation and updates
 
 Clone `https://github.com/orloxgr/clamshield-for-hestia.git` into

@@ -497,6 +497,60 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual('refresh',self.controller.recover()['completed'])
         self.assertEqual('fixture-release-2',state(self.settings)['code_generation'])
 
+    def test_scanner_readiness_failure_restores_native_listener_and_pauses_automatic_recovery(self):
+        self.controller.enable();self.controller.bad_ready=True
+        original=self.controller.system
+        with patch.object(self.controller,'stop_native') as stop,patch.object(self.controller,'system',side_effect=original) as system:
+            with self.assertRaisesRegex(EngineError,'Scanner readiness'):self.controller.refresh()
+        stop.assert_not_called()
+        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
+        self.assertTrue(self.controller.transaction()['review_required'])
+        self.assertEqual('EngineError',self.controller.transaction()['failure']['type'])
+        self.assertNotIn('Scanner readiness',json.dumps(self.controller.transaction()['failure']))
+        before=self.controller.journal.read_bytes()
+        with patch.object(self.controller,'stop_native') as stop:
+            self.assertEqual({'recovered':False,'review_required':True},self.controller.recover(automatic=True))
+        stop.assert_not_called();self.assertEqual(before,self.controller.journal.read_bytes())
+        self.controller.bad_ready=False
+        self.assertEqual('refresh',self.controller.recover()['completed'])
+
+    def test_stop_failure_and_partial_publication_also_restore_native_listener(self):
+        self.controller.enable()
+        original=self.controller.system
+        with patch.object(self.controller,'stop_native',side_effect=EngineError('Native stop failed')), \
+             patch.object(self.controller,'system',side_effect=original) as system:
+            with self.assertRaisesRegex(EngineError,'Native stop failed'):self.controller.refresh()
+        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
+        self.assertTrue(self.controller.journal.exists())
+        with patch.object(self.controller,'put',side_effect=OSError('Publication failed')), \
+             patch.object(self.controller,'system',side_effect=original) as system:
+            with self.assertRaisesRegex(OSError,'Publication failed'):self.controller.recover()
+        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
+
+    def test_repeated_intents_are_bounded_and_legacy_duplicates_remain_recoverable(self):
+        self.controller.enable();transaction=self.controller.begin('refresh')
+        for _ in range(100):self.controller.put(transaction,self.library,self.library.read_bytes())
+        self.assertEqual(1,len(self.controller.transaction()['expected'][str(self.library)]))
+        transaction['expected'][str(self.library)]*=65
+        write_json(self.controller.journal,transaction)
+        self.assertEqual(1,len(self.controller.transaction()['expected'][str(self.library)]))
+        self.assertEqual('refresh',self.controller.recover()['rolled_back'])
+
+    def test_distinct_oversized_history_is_rejected_without_changing_files(self):
+        self.controller.enable();transaction=self.controller.begin('refresh')
+        transaction['expected'][str(self.library)]=[hashlib.sha256(str(i).encode()).hexdigest() for i in range(65)]
+        write_json(self.controller.journal,transaction);before=self.library.read_bytes()
+        with self.assertRaisesRegex(EngineError,'mutation history'):self.controller.transaction()
+        self.assertEqual(before,self.library.read_bytes())
+
+    def test_explicit_successful_refresh_clears_previous_automatic_review_marker(self):
+        self.controller.enable()
+        write_json(self.controller.refresh_status,dict(review_required=True))
+        self.assertTrue(self.controller.reconcile()['review_required'])
+        self.assertTrue(self.controller.refresh()['refreshed'])
+        self.assertFalse(self.controller.refresh_status.exists())
+        self.assertFalse(self.controller.reconcile()['refreshed'])
+
     def test_explicit_disable_supersedes_failed_refresh_without_discarding_history(self):
         self.controller.enable();self.controller.bad_ready=True
         with self.assertRaises(EngineError):self.controller.refresh()
@@ -510,7 +564,7 @@ class IntegrationTests(unittest.TestCase):
         with self.assertRaises(Conflict):self.controller.refresh()
         self.assertEqual(before,self.controller.restarts);self.assertFalse(self.controller.journal.exists())
         self.assertTrue(self.controller.reconcile()['review_required'])
-        self.assertTrue(self.controller.reconcile()['retry_pending'])
+        self.assertTrue(self.controller.reconcile()['review_required'])
 
     def test_same_byte_file_replacement_requires_runtime_reverification(self):
         self.controller.enable()
@@ -551,6 +605,31 @@ class IntegrationTests(unittest.TestCase):
         with self.store.connection() as db:row=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(task,)).fetchone())
         self.assertEqual('completed',row['status']);self.assertEqual('disabled',state(self.settings)['phase'])
 
+    def test_queued_authorized_recover_can_resume_a_paused_refresh(self):
+        from clamshield.maintenance import Maintenance
+        self.controller.enable();self.controller.bad_ready=True
+        with self.assertRaises(EngineError):self.controller.refresh()
+        self.controller.bad_ready=False
+        context=dict(actor='admin',owner='admin',identity='native-admin-generation',admin=True)
+        hestia=Mock();hestia.authorize.return_value=context
+        task=self.store.enqueue_task(context,'mail-integration-recover',{})
+        with patch('clamshield.mail_integration.MailIntegration',return_value=self.controller):
+            result=Maintenance(self.settings,self.store,hestia).once()
+        self.assertEqual(task,result['task_id'])
+        with self.store.connection() as db:row=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(task,)).fetchone())
+        self.assertEqual('completed',row['status']);self.assertFalse(self.controller.journal.exists())
+
+    def test_idle_maintenance_does_not_repeat_a_failed_recovery(self):
+        from clamshield.maintenance import Maintenance
+        self.controller.enable();self.controller.bad_ready=True
+        with self.assertRaises(EngineError):self.controller.refresh()
+        before=self.controller.journal.read_bytes()
+        with patch('clamshield.mail_integration.MailIntegration',return_value=self.controller), \
+             patch.object(self.controller,'finish_refresh') as finish:
+            result=Maintenance(self.settings,self.store,Mock()).once()
+        self.assertTrue(result['mail_recovery_pending']);finish.assert_not_called()
+        self.assertEqual(before,self.controller.journal.read_bytes())
+
     def pending_refresh(self):
         self.controller.enable()
         with patch.object(self.controller,'finish_refresh',side_effect=KeyboardInterrupt),self.assertRaises(KeyboardInterrupt):
@@ -586,7 +665,9 @@ class IntegrationTests(unittest.TestCase):
         self.controller.release='fixture-release-2'
         with patch.object(self.controller,'preflight',side_effect=EngineError('Unavailable exact SDK')),self.assertRaises(EngineError):
             self.controller.recover()
-        self.assertEqual(before,self.controller.journal.read_bytes());self.assertEqual(restarts,self.controller.restarts)
+        after=json.loads(self.controller.journal.read_text())
+        self.assertTrue(after.pop('review_required'));after.pop('failure')
+        self.assertEqual(json.loads(before),after);self.assertEqual(restarts,self.controller.restarts)
         self.assertEqual('starting',mode(self.settings))
 
     def test_rebase_never_adopts_runtime_bytes_outside_original_or_recorded_intents(self):

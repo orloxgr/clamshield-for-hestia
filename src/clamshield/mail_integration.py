@@ -1,5 +1,5 @@
 """Journaled owned hook/service lifecycle and native policy restoration."""
-from contextlib import contextmanager
+from contextlib import contextmanager,nullcontext
 import base64
 import fcntl
 import hashlib
@@ -180,8 +180,13 @@ class MailIntegration:
             if len(content)>8*1024**2 or hashlib.sha256(content).hexdigest()!=saved['sha256'] or type(saved['mode']) is not int or not 0<=saved['mode']<=0o777:
                 raise EngineError('Invalid mail integration recovery snapshot')
         for values in value['expected'].values():
-            if not isinstance(values,list) or len(values)>64 or any(v is not None and (not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v)) for v in values):
+            # Older recovery appended the same intents on every attempt. Read
+            # that bounded legacy form, but retain only distinct allowed bytes.
+            if not isinstance(values,list) or len(values)>4096 or any(v is not None and (not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v)) for v in values):
                 raise EngineError('Invalid mail integration mutation history')
+            unique=list(dict.fromkeys(values))
+            if len(unique)>64:raise EngineError('Invalid mail integration mutation history')
+            values[:]=unique
         rebases=value.get('rebases',[])
         if not isinstance(rebases,list) or len(rebases)>16:
             raise EngineError('Invalid mail integration refresh history')
@@ -201,7 +206,10 @@ class MailIntegration:
         if (None if current is None else current['sha256']) not in allowed:
             raise Conflict('Owned mail lifecycle file changed concurrently')
         intended=None if content is None else hashlib.sha256(content if isinstance(content,bytes) else content.encode()).hexdigest()
-        transaction['expected'].setdefault(key,[]).append(intended)
+        history=transaction['expected'].setdefault(key,[])
+        if intended not in history:
+            if len(history)>=64:raise Conflict('Mail integration mutation history is full; review is required')
+            history.append(intended)
         write_json(self.journal,transaction)
         if content is None:path.unlink(missing_ok=True);sync_directory(path.parent)
         else:write(path,content,permissions)
@@ -495,29 +503,45 @@ class MailIntegration:
     def finish_refresh(self,transaction,target):
         target=self.refresh_target(transaction,target)
         candidate=self.verified_refresh_candidate(target)
-        self.phase(transaction,'refreshing')
-        # Stop native listeners/children before replacing an ABI library. An old
-        # SMTP process must never dlopen bytes built for a newly installed Exim.
-        self.stop_native()
-        # All new sends are gated. Accepted but not yet submitted work remains
-        # durable and resumes only after the new native/API binding is active.
-        for unit in reversed(UNITS):self.system('stop',unit)
         content=(self.settings.mail_adapters/candidate['generation']/'local_scan.so').read_bytes()
         if hashlib.sha256(content).hexdigest()!=candidate['library_sha256']:
             raise EngineError('Frozen mail adapter changed before activation')
-        self.put(transaction,LIBRARY,content)
-        self.put(transaction,MACRO,MACRO_TEXT)
-        self.put(transaction,DEFAULT,selector_text())
-        self.put(transaction,GUARD,self.guard_text())
-        self.record(transaction,dict(target,phase='recovering',runtime={}))
-        self.system('daemon-reload')
-        for unit in self.service_units():self.system('enable',unit);self.system('start',unit)
-        self.ready();self.restart_native();self.wait_connected()
-        value=dict(target,runtime=self.guard()['runtime'])
-        self.record(transaction,value)
-        self.record_rebases(transaction,target)
-        self.journal.unlink();sync_directory(self.settings.state)
+        self.phase(transaction,'refreshing')
+        try:
+            # All new sends are gated. Accepted but not yet submitted work remains
+            # durable and resumes only after the new native/API binding is active.
+            # Prepare scanners with the listener still up: unavailable scanners
+            # must not turn a readiness wait into an SMTP outage.
+            for unit in reversed(UNITS):self.system('stop',unit)
+            for unit in self.service_units():self.system('enable',unit);self.system('start',unit)
+            self.ready()
+            # Stop native listeners/children only for the ABI publication. An old
+            # SMTP process must never dlopen bytes built for a newly installed Exim.
+            self.stop_native()
+            self.put(transaction,LIBRARY,content)
+            self.put(transaction,MACRO,MACRO_TEXT)
+            self.put(transaction,DEFAULT,selector_text())
+            self.put(transaction,GUARD,self.guard_text())
+            self.record(transaction,dict(target,phase='recovering',runtime={}))
+            self.system('daemon-reload')
+            self.restart_native();self.wait_connected()
+            value=dict(target,runtime=self.guard()['runtime'])
+            self.record(transaction,value)
+            self.record_rebases(transaction,target)
+            self.journal.unlink();sync_directory(self.settings.state)
+        except BaseException:
+            # Scanner readiness must never leave the native SMTP listener down.
+            # Start is idempotent and uses the existing owned optional-hook
+            # guard/fallback. Custody stays gated by the retained journal.
+            self.system('start','exim4.service')
+            raise
         return {'enabled':True,'refreshed':True,'adapter':candidate['generation'],'native_dnsbl':self.native_dnsbl_protection(),'native_spam_safety':self.native_spam_protection()}
+
+    def pause_recovery(self,transaction,error):
+        from .mail_diagnostics import failure
+        transaction['review_required']=True
+        transaction['failure']=failure(error,'mail-integration')
+        write_json(self.journal,transaction)
 
     def _refresh(self,current):
         if current is None or current['phase']!='active':raise Conflict('Enable mail integration before refreshing it')
@@ -533,9 +557,12 @@ class MailIntegration:
                         guard_sha256=hashlib.sha256(self.guard_text().encode()).hexdigest(),
                         acl_default_sha256=hashlib.sha256(selector_text().encode()).hexdigest(),refreshed_at=time.time(),runtime={},last_refresh_rebases=0)
             self.commit(transaction,target)
-            return self.finish_refresh(transaction,target)
-        except Exception:
+            result=self.finish_refresh(transaction,target)
+            self.refresh_status.unlink(missing_ok=True)
+            return result
+        except Exception as error:
             if not transaction.get('committed'):self.rollback(transaction)
+            else:self.pause_recovery(transaction,error)
             raise
 
     def refresh(self):
@@ -596,6 +623,8 @@ class MailIntegration:
             if self.journal.exists():raise Conflict('Mail integration recovery is pending')
             if current is None or current['phase']!='active':return {'refreshed':False}
             previous=read(self.refresh_status)
+            if previous and previous.get('review_required'):
+                return {'refreshed':False,'review_required':True}
             if previous and previous.get('code_generation')==self.code_identity() and previous.get('retry_after',0)>time.time():
                 return {'refreshed':False,'retry_pending':True}
             try:
@@ -603,7 +632,7 @@ class MailIntegration:
                     return {'refreshed':False,'native_policies':self.native_policies(),'native_spam_safety':self.native_spam_protection()}
                 result=self._refresh(current)
             except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):
-                write_json(self.refresh_status,dict(code_generation=self.code_identity(),retry_after=time.time()+60,
+                write_json(self.refresh_status,dict(code_generation=self.code_identity(),review_required=True,
                            error='Automatic mail refresh needs recovery or review'))
                 self.store.notify('@admin','','mail.refresh_failed','mail-integration',
                                   {'message':'Automatic mail refresh needs recovery or review'},'mail-refresh-failed:'+self.code_identity())
@@ -717,19 +746,32 @@ class MailIntegration:
         if rbl.runtime.required() or current and current['state']!='restored':
             raise Conflict('RBL state changed before mail detachment; restore it before disabling mail integration')
 
-    def recover(self):
+    def recover(self,*,automatic=False):
         transaction=self.transaction()
-        rbl=self.restore_rbl() if transaction and transaction['action']=='disable' else RblTransition(self.settings)
-        with rbl.locked(),self.locked():
+        if automatic and transaction and transaction.get('review_required'):
+            return {'recovered':False,'review_required':True}
+        action=transaction['action'] if transaction else None
+        rbl=self.restore_rbl() if action=='disable' else None
+        # Startup acquires the RBL lock to regenerate its frozen policy. Holding
+        # that lock across a refresh restart makes its own startup guard fail.
+        with (rbl.locked() if rbl is not None else nullcontext()),self.locked():
             transaction=self.transaction()
             if transaction is None:return {'recovered':False}
+            if transaction['action']!=action:raise Conflict('Mail recovery action changed before locking; review is required')
             if transaction.get('owner')!='clamshield' or transaction.get('schema')!=1:raise EngineError('Invalid mail integration recovery journal')
+            if automatic and transaction.get('review_required'):
+                return {'recovered':False,'review_required':True}
             if transaction['action']=='disable':self.require_rbl_restored(rbl)
-            if transaction.get('committed'):
-                method={'enable':self.finish_active,'disable':self.finish_disabled,'refresh':self.finish_refresh}[transaction['action']]
-                method(transaction,transaction['target'])
-                return {'recovered':True,'completed':transaction['action']}
-            self.rollback(transaction);return {'recovered':True,'rolled_back':transaction['action']}
+            try:
+                if transaction.get('committed'):
+                    method={'enable':self.finish_active,'disable':self.finish_disabled,'refresh':self.finish_refresh}[transaction['action']]
+                    method(transaction,transaction['target'])
+                    self.refresh_status.unlink(missing_ok=True)
+                    return {'recovered':True,'completed':transaction['action']}
+                self.rollback(transaction);return {'recovered':True,'rolled_back':transaction['action']}
+            except Exception as error:
+                self.pause_recovery(transaction,error)
+                raise
 
     def guard(self,*,check_configuration=True,startup=False):
         current=state(self.settings)

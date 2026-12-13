@@ -78,6 +78,19 @@ class RblDetachTests(unittest.TestCase):
         self.assertEqual({'recovered':True,'completed':'disable'},result);rbl.restore.assert_called_once()
         self.assertFalse(self.macro.exists());self.assertFalse(self.controller.journal.exists())
 
+    def test_refresh_recovery_leaves_rbl_lock_available_to_native_startup(self):
+        self.controller.enable();self.controller.bad_ready=True
+        with self.assertRaises(EngineError):self.controller.refresh()
+        self.controller.bad_ready=False;rbl=self.rbl()
+        original=self.controller.restart_native
+        def restart():
+            self.assertFalse(rbl.held,'native startup must be able to acquire its own RBL lock')
+            return original()
+        self.controller.restart_native=restart
+        with patch('clamshield.mail_integration.RblTransition',return_value=rbl):result=self.controller.recover()
+        self.assertEqual({'recovered':True,'completed':'refresh'},result)
+        rbl.locked.assert_not_called();rbl.restore.assert_not_called()
+
     def test_invalid_mail_recovery_journal_cannot_invoke_rbl_restoration(self):
         self.controller.enable();self.controller.journal.write_text('{}');rbl=self.rbl()
         with patch('clamshield.mail_integration.RblTransition',return_value=rbl),self.assertRaises(EngineError):self.controller.recover()

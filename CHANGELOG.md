@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.15.3
+
+- Prepare scanners while native Exim listeners remain up, and restore the service
+  if ABI publication fails after stopping them. Keep custody gated and the check
+  incomplete until recovery succeeds.
+- Pause failed automatic mail refresh/recovery for explicit administrator review;
+  the queued Recover action can resume it without an automatic retry loop.
+- Keep the RBL startup lock available during refresh recovery so Exim can
+  regenerate its applied policy and enable the verified mail hook.
+- Deduplicate recovery mutation intents, including bounded journals written by older
+  versions. Preserve foreign-file checks and reject excessive distinct mutations.
+
 ## 1.15.2
 
 - Follow the system resolver's DNS timeout/retry policy and Exim's actual native

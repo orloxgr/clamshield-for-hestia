@@ -114,9 +114,12 @@ class Maintenance:
                     return {'worked':bool(task),'website_recovery_pending':True}
             from .mail_integration import MailIntegration
             integration=MailIntegration(self.settings,self.store,self.hestia)
-            if integration.journal.exists() and not (task and task['action'] in ('mail-integration-disable','mail-protection-disable')):
+            if integration.journal.exists() and not (task and task['action'] in ('mail-integration-disable','mail-protection-disable','mail-integration-recover')):
                 try:
-                    integration.recover()
+                    recovered=integration.recover(automatic=True)
+                    if recovered.get('review_required'):
+                        if task:self.store.finish_task(task,error='Mail integration recovery needs explicit review')
+                        return {'worked':bool(task),'mail_recovery_pending':True}
                     self.store.notify('@admin','','maintenance.recovered','mail-integration',{'message':'An interrupted mail integration transition was restored'})
                 except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):
                     if task:self.store.finish_task(task,error='Mail integration recovery is pending; review or disable the integration')
