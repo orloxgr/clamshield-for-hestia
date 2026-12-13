@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+from .mail_runtime import library_path
 import pwd
 import re
 import subprocess
@@ -255,7 +256,7 @@ class RblRuntime:
             if trusted(path).st_size>65536:raise EngineError('RBL delegation file exceeds its limit')
         if not self.config.read_text().startswith(MARKER) or sha(self.plugin)!=sha(self.source):
             raise EngineError('RBL delegation source binding changed')
-        candidate=acl.candidate(rbl_zones=zones,rbl_revision=revision)
+        candidate=acl.candidate(rbl_zones=zones,rbl_revision=revision,library=library_path(self.settings))
         policy_info=trusted(acl.POLICY)
         if policy_info.st_mode&0o007 or policy_info.st_gid!=pwd.getpwnam('Debian-exim').pw_gid:
             raise EngineError('Delegated native policy is not private to Exim')

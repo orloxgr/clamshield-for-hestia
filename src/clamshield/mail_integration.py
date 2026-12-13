@@ -14,7 +14,7 @@ import uuid
 from .atomic import write,write_json,sync_directory
 from .errors import ClamShieldError,Conflict,EngineError
 from .mail_adapter import MailAdapter,native,trusted,sha,bounded
-from .mail_runtime import read,state,mode,fingerprint,submission_guard
+from .mail_runtime import read,state,mode,fingerprint,submission_guard,library_path
 from .mail_bridge import process_start
 from .native_acl_runtime import DEFAULT,selector_text,verify_selector
 from .rbl_transition import RblTransition
@@ -72,10 +72,11 @@ def native_fallback_queue_empty(command=('/usr/sbin/exim4',)):
         raise Conflict(problem) from exc
 
 
-def runtime_hook_ready():
+def runtime_hook_ready(settings=None):
     try:
         trusted(HOOK_RUNTIME,directory=True);trusted(HOOK_INCLUDE)
-        return HOOK_INCLUDE.read_text()=='local_scan_path = '+str(LIBRARY)+'\n'
+        from .settings import Settings
+        return HOOK_INCLUDE.read_text()=='local_scan_path = '+str(library_path(settings or Settings()))+'\n'
     except (OSError,ValueError,EngineError):return False
 
 
@@ -222,21 +223,17 @@ class MailIntegration:
         transaction['phase']=value;write_json(self.journal,transaction)
 
     def restart_native(self):
-        # The broad mail command also restarts Dovecot. This hook/ABI belongs
-        # only to Exim; use Hestia's fixed single-service restart command.
-        result=subprocess.run([str(self.settings.hestia/'bin/v-restart-service'),'exim4','yes'],capture_output=True,timeout=120,
-                              env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','HESTIA':str(self.settings.hestia),'LANG':'C.UTF-8'})
-        if result.returncode:raise EngineError('Native Exim restart failed')
-        result=subprocess.run(['/usr/bin/systemctl','is-active','--quiet','exim4'],capture_output=True,timeout=5)
-        if result.returncode:raise EngineError('Native Exim did not restart')
+        """Regenerate/reload without terminating the listener or SMTP children.
 
-    def stop_native(self):
-        result=self.system('show','exim4.service','-p','KillMode','--value')
-        if result.stdout.strip()!=b'control-group':
-            raise Conflict('Native Exim must stop its full service process group before adapter refresh')
-        self.system('stop','exim4.service')
-        if self.system('is-active','--quiet','exim4.service',check=False).returncode==0:
-            raise EngineError('Native Exim did not stop before adapter refresh')
+        Each published adapter uses its immutable generation path, so an old
+        receiver never loads new ABI bytes through a replaced shared filename.
+        """
+        self.system('reload','exim4.service')
+        if self.system('is-active','--quiet','exim4.service',check=False).returncode:
+            raise EngineError('Native Exim reload failed; inspect the native service')
+
+    def runtime_files(self,current=None):
+        return (library_path(self.settings,current),MACRO,Path('/usr/sbin/exim4'))
 
     def preflight(self):
         from .native_acl_runtime import verify_unit
@@ -361,7 +358,7 @@ class MailIntegration:
             restored=json.loads(base64.b64decode(before['content']))
             if restored['phase']=='active':
                 self.ready();self.wait_connected()
-                restored['runtime']={str(path):fingerprint(path) for path in (LIBRARY,MACRO,Path('/usr/sbin/exim4'))}
+                restored['runtime']={str(path):fingerprint(path) for path in self.runtime_files(restored)}
                 self.put(transaction,self.state,json.dumps(restored,sort_keys=True,separators=(',',':')),0o600)
             else:self.restore(transaction,self.state)
         else:self.restore(transaction,self.state)
@@ -380,6 +377,9 @@ class MailIntegration:
         with submission_guard(self.settings,exclusive=True):write_json(self.journal,transaction)
 
     def finish_active(self,transaction,target):
+        if (target.get('immutable_adapter') is not True or target.get('code_generation')!=self.code_identity() or
+                target['adapter']['native']!=native() or target['adapter']['source_sha256']!=sha(MailAdapter(self.settings).source)):
+            return self.finish_refresh(transaction,target)
         for unit in self.service_units():self.system('enable',unit);self.system('start',unit)
         self.ready();self.wait_connected()
         value=dict(target,runtime=self.guard()['runtime'])
@@ -388,8 +388,7 @@ class MailIntegration:
         return {'enabled':True,'adapter':value['adapter']['generation'],'native_dnsbl':self.native_dnsbl_protection(),'native_spam_safety':self.native_spam_protection()}
 
     def finish_disabled(self,transaction,target):
-        # A final send may have crossed the old draining gate just before the
-        # durable disable commit. New submits are now blocked; finish that send.
+        # Finish known in-flight sends before detaching the optional hook.
         self.drain(inflight_only=True)
         self.ensure_fallback_drained()
         from .native_rejection import NativeRejection
@@ -400,32 +399,37 @@ class MailIntegration:
         from .native_spam_safety import NativeSpamSafety
         NativeSpamSafety(self.settings).restore()
         self.clear_native_activation()
-        # Stop all native service children before the final queue check. A
-        # broker response may precede acceptance into the native queue. Keep
-        # the current selector/router available until those children are gone.
-        self.stop_native()
-        try:self.ensure_fallback_drained()
-        except Exception:
-            self.restart_native()
-            raise
+        # Capture admission is already gated and known handoffs have drained.
+        # Never stop Exim to detach an optional integration.
+        self.ensure_fallback_drained()
         self.phase(transaction,'detaching')
         if DEFAULT.exists() or DEFAULT.is_symlink():
             verify_selector();self.put(transaction,DEFAULT,None)
         self.put(transaction,MACRO,None)
-        # Stop while the old unit still declares RuntimeDirectory. Removing the
-        # drop-in and daemon-reloading first loses systemd's cleanup ownership
-        # and leaves an orphan that correctly blocks the next activation.
+        # Reload into native configuration; existing children keep their parsed
+        # configuration and immutable adapter. Runtime cleanup follows detach.
         self.put(transaction,GUARD,None);self.system('daemon-reload');self.restart_native()
+        self.cleanup_runtime()
         self.phase(transaction,'stopping')
         for unit in reversed(UNITS):self.system('stop',unit);self.system('disable',unit)
         self.record(transaction,target)
         self.journal.unlink();sync_directory(self.settings.state)
         return {'enabled':False,'custody_retained':True}
 
+    def cleanup_runtime(self):
+        if not HOOK_RUNTIME.exists():return
+        trusted(HOOK_RUNTIME,directory=True)
+        names={'hook.conf','policy.conf','native.conf','native-source.conf'}
+        for path in HOOK_RUNTIME.iterdir():
+            if path.name not in names:return
+            trusted(path)
+        for path in HOOK_RUNTIME.iterdir():path.unlink()
+        HOOK_RUNTIME.rmdir()
+
     def refresh_reasons(self,current):
         if current is None or current['phase']!='active':return []
         # Refresh may replace a known old adapter, never bless foreign edits.
-        if (sha(LIBRARY)!=current['adapter']['library_sha256'] or MACRO.read_text() not in (MACRO_TEXT,PREVIOUS_MACRO_TEXT,LEGACY_MACRO_TEXT) or
+        if (sha(library_path(self.settings,current))!=current['adapter']['library_sha256'] or MACRO.read_text() not in (MACRO_TEXT,PREVIOUS_MACRO_TEXT,LEGACY_MACRO_TEXT) or
                 sha(GUARD)!=current.get('guard_sha256',hashlib.sha256(self.guard_text().encode()).hexdigest())):
             raise Conflict('Mail hook, guard or library changed; automatic refresh requires review')
         reasons=[]
@@ -437,11 +441,11 @@ class MailIntegration:
             if DEFAULT.exists() or DEFAULT.is_symlink():raise Conflict('Foreign native Exim default configuration retained')
             reasons.append('native-acl-lifecycle')
         if MACRO.read_text()!=MACRO_TEXT:reasons.append('startup-hook')
-        elif '.include_if_exists ' in MACRO_TEXT and not runtime_hook_ready():reasons.append('startup-hook')
+        elif '.include_if_exists ' in MACRO_TEXT and not runtime_hook_ready(self.settings):reasons.append('startup-hook')
         if current['adapter']['native']!=native():reasons.append('native-package')
         if current['adapter']['source_sha256']!=sha(MailAdapter(self.settings).source):reasons.append('adapter-source')
         if current.get('code_generation')!=self.code_identity():reasons.append('addon-code')
-        if current.get('runtime')!={str(path):fingerprint(path) for path in (LIBRARY,MACRO,Path('/usr/sbin/exim4'))}:
+        if current.get('runtime')!={str(path):fingerprint(path) for path in self.runtime_files()}:
             reasons.append('runtime-identity')
         services=self.unit_states()
         if any(not services[unit]['active'] for unit in self.service_units()):reasons.append('owned-services')
@@ -463,7 +467,7 @@ class MailIntegration:
         """
         current_native=native();current_code=self.code_identity()
         current_source=sha(MailAdapter(self.settings).source)
-        if (target['adapter']['native']==current_native and target['code_generation']==current_code and
+        if (target.get('immutable_adapter') is True and target['adapter']['native']==current_native and target['code_generation']==current_code and
                 target['adapter']['source_sha256']==current_source):return target
         for path in (LIBRARY,MACRO,GUARD,DEFAULT):
             key=str(path);before=transaction['files'][key];actual=self.snapshot(path)
@@ -478,7 +482,7 @@ class MailIntegration:
             raise Conflict('Native package or code changed during refresh target preparation')
         previous.append(dict(adapter=target['adapter']['generation'],code_generation=target['code_generation'],
                              native=target['adapter']['native'],source_sha256=target['adapter']['source_sha256'],superseded_at=time.time()))
-        value=dict(target,adapter=candidate,code_generation=current_code,last_refresh_rebases=len(previous),
+        value=dict(target,adapter=candidate,immutable_adapter=True,code_generation=current_code,last_refresh_rebases=len(previous),
                    guard_sha256=hashlib.sha256(self.guard_text().encode()).hexdigest(),
                    acl_default_sha256=hashlib.sha256(selector_text().encode()).hexdigest(),refreshed_at=time.time(),runtime={})
         transaction['rebases']=previous
@@ -508,17 +512,15 @@ class MailIntegration:
             raise EngineError('Frozen mail adapter changed before activation')
         self.phase(transaction,'refreshing')
         try:
-            # All new sends are gated. Accepted but not yet submitted work remains
-            # durable and resumes only after the new native/API binding is active.
+            # Only new captures are gated. Committed delivery remains independent
+            # of this transition and revalidates its own ownership and payload.
             # Prepare scanners with the listener still up: unavailable scanners
             # must not turn a readiness wait into an SMTP outage.
             for unit in reversed(UNITS):self.system('stop',unit)
             for unit in self.service_units():self.system('enable',unit);self.system('start',unit)
             self.ready()
-            # Stop native listeners/children only for the ABI publication. An old
-            # SMTP process must never dlopen bytes built for a newly installed Exim.
-            self.stop_native()
-            self.put(transaction,LIBRARY,content)
+            # Old SMTP children retain their immutable ABI path. Publication
+            # and reload never stop the native listener or its process group.
             self.put(transaction,MACRO,MACRO_TEXT)
             self.put(transaction,DEFAULT,selector_text())
             self.put(transaction,GUARD,self.guard_text())
@@ -530,10 +532,8 @@ class MailIntegration:
             self.record_rebases(transaction,target)
             self.journal.unlink();sync_directory(self.settings.state)
         except BaseException:
-            # Scanner readiness must never leave the native SMTP listener down.
-            # Start is idempotent and uses the existing owned optional-hook
-            # guard/fallback. Custody stays gated by the retained journal.
-            self.system('start','exim4.service')
+            # Exim was never stopped. Keep the journal for explicit repair;
+            # already committed deliveries do not depend on this capture gate.
             raise
         return {'enabled':True,'refreshed':True,'adapter':candidate['generation'],'native_dnsbl':self.native_dnsbl_protection(),'native_spam_safety':self.native_spam_protection()}
 
@@ -553,7 +553,7 @@ class MailIntegration:
         try:
             self.record(transaction,dict(current,phase='draining'))
             self.phase(transaction,'draining');self.drain(inflight_only=True)
-            target=dict(current,phase='active',adapter=candidate,code_generation=self.code_identity(),
+            target=dict(current,phase='active',adapter=candidate,immutable_adapter=True,code_generation=self.code_identity(),
                         guard_sha256=hashlib.sha256(self.guard_text().encode()).hexdigest(),
                         acl_default_sha256=hashlib.sha256(selector_text().encode()).hexdigest(),refreshed_at=time.time(),runtime={},last_refresh_rebases=0)
             self.commit(transaction,target)
@@ -663,18 +663,17 @@ class MailIntegration:
             GUARD.parent.mkdir(mode=0o755,parents=True,exist_ok=True);trusted(GUARD.parent,directory=True)
             candidate=self.preflight();transaction=self.begin('enable')
             try:
-                value=dict(owner='clamshield',schema=1,phase='starting',adapter=candidate,runtime={},code_generation=self.code_identity(),
+                value=dict(owner='clamshield',schema=1,phase='starting',adapter=candidate,immutable_adapter=True,runtime={},code_generation=self.code_identity(),
                            guard_sha256=hashlib.sha256(self.guard_text().encode()).hexdigest(),
                            acl_default_sha256=hashlib.sha256(selector_text().encode()).hexdigest())
                 self.record(transaction,value)
-                self.put(transaction,LIBRARY,(self.settings.mail_adapters/candidate['generation']/'local_scan.so').read_bytes())
                 self.put(transaction,GUARD,self.guard_text());self.system('daemon-reload')
                 self.phase(transaction,'starting-services')
                 for unit in self.service_units():self.system('enable',unit);self.system('start',unit)
                 self.ready();self.phase(transaction,'attaching')
                 self.put(transaction,MACRO,MACRO_TEXT)
                 self.put(transaction,DEFAULT,selector_text())
-                value['runtime']={str(path):fingerprint(path) for path in (LIBRARY,MACRO,Path('/usr/sbin/exim4'))}
+                value['runtime']={str(path):fingerprint(path) for path in self.runtime_files()}
                 self.record(transaction,value);self.restart_native();self.wait_connected()
                 value['runtime']=self.guard()['runtime']
                 value['phase']='active';value['activated_at']=time.time()
@@ -784,9 +783,9 @@ class MailIntegration:
             previous=json.loads(base64.b64decode(before['content'])) if before else None
             if previous is None or previous['phase']=='disabled':return {'guarded':False,'recovering':True}
             current=previous
-        before={str(path):fingerprint(path) for path in (LIBRARY,MACRO,Path('/usr/sbin/exim4'))}
+        before={str(path):fingerprint(path) for path in self.runtime_files(current)}
         compatible=(sha(Path('/usr/sbin/exim4'))==current['adapter']['native'].get('binary_sha256') if startup else current['adapter']['native']==native())
-        if not compatible or current['adapter']['library_sha256']!=sha(LIBRARY):
+        if not compatible or current['adapter']['library_sha256']!=sha(library_path(self.settings,current)):
             raise EngineError('Native Exim/adapter changed; prepare and refresh integration before startup')
         startup_macros=(MACRO_TEXT,) if current.get('acl_default_sha256') else (MACRO_TEXT,PREVIOUS_MACRO_TEXT)
         if MACRO.read_text() not in (startup_macros if startup else (MACRO_TEXT,PREVIOUS_MACRO_TEXT,LEGACY_MACRO_TEXT)):
@@ -796,9 +795,9 @@ class MailIntegration:
         if current.get('acl_default_sha256'):verify_selector()
         if check_configuration:
             parsed=subprocess.run(['/usr/sbin/exim4','-bP','local_scan_path'],capture_output=True,text=True,timeout=5)
-            if parsed.returncode or parsed.stdout.strip()!='local_scan_path = '+str(LIBRARY):
+            if parsed.returncode or parsed.stdout.strip()!='local_scan_path = '+str(library_path(self.settings,current)):
                 raise EngineError('Native configuration has lost the owned mail hook')
-        after={str(path):fingerprint(path) for path in (LIBRARY,MACRO,Path('/usr/sbin/exim4'))}
+        after={str(path):fingerprint(path) for path in self.runtime_files(current)}
         if before!=after:raise EngineError('Mail runtime changed during startup verification')
         return {'guarded':True,'runtime':after}
 
@@ -813,8 +812,11 @@ class MailIntegration:
         trusted(HOOK_RUNTIME,directory=True)
         if HOOK_INCLUDE.exists() or HOOK_INCLUDE.is_symlink():
             trusted(HOOK_INCLUDE)
-            if HOOK_INCLUDE.read_text()!='local_scan_path = '+str(LIBRARY)+'\n':
-                raise Conflict('Foreign runtime hook configuration retained')
+            binding=HOOK_INCLUDE.read_text()
+            if binding!='local_scan_path = '+str(LIBRARY)+'\n':
+                generation=re.fullmatch('local_scan_path = '+re.escape(str(self.settings.mail_adapters))+r'/(adapter-[a-f0-9]{32})/local_scan\.so\n',binding)
+                if generation is None:raise Conflict('Foreign runtime hook configuration retained')
+                MailAdapter(self.settings).generation(generation[1])
             HOOK_INCLUDE.unlink();sync_directory(HOOK_RUNTIME)
         from . import native_acl_runtime
         from .rbl_startup import RblStartup
@@ -830,9 +832,9 @@ class MailIntegration:
                     previous=(not DEFAULT.exists() and not DEFAULT.is_symlink() and MACRO.read_text()==PREVIOUS_MACRO_TEXT and
                               not state(self.settings).get('acl_default_sha256'))
                     if previous and rbl is not None:raise Conflict('Applied RBL setup requires the native selector')
-                    policy=None if previous else (native_acl_runtime.prepare(**rbl.options,publish=rbl.publish) if rbl is not None else native_acl_runtime.prepare())
+                    policy=None if previous else (native_acl_runtime.prepare(**rbl.options,publish=rbl.publish,library=library_path(self.settings)) if rbl is not None else native_acl_runtime.prepare(library=library_path(self.settings)))
                     if rbl is not None:rbl.request_verification()
-                    write(HOOK_INCLUDE,'local_scan_path = '+str(LIBRARY)+'\n',0o644)
+                    write(HOOK_INCLUDE,'local_scan_path = '+str(library_path(self.settings))+'\n',0o644)
                     return {'hook_enabled':True,'native_fallback':False,'native_acl':policy,**(rbl.result() if rbl is not None else {})}
                 except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):
                     clear();raise
@@ -860,7 +862,7 @@ class MailIntegration:
                 mail_observations={'collection':'unavailable','error':'Native delivery observations could not be read; review diagnostic storage.'}
             return dict(configured=current is not None,phase=current['phase'] if current else 'unconfigured',
                         connected=transport_active() if current and current['phase']=='active' and not journal else False,
-                        hook_enabled=runtime_hook_ready() if current and MACRO.exists() and MACRO.read_text()==MACRO_TEXT else None,
+                        hook_enabled=runtime_hook_ready(self.settings) if current and MACRO.exists() and MACRO.read_text()==MACRO_TEXT else None,
                         transition=journal['phase'] if journal else None,units=self.unit_states(),
                         native_dnsbl=dnsbl,native_spam_safety=spam_safety,native_dnsbl_observations=dns_observations,native_dnsbl_observations_error=dns_observation_error,
                         native_delivery_observations=mail_observations,

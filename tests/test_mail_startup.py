@@ -109,6 +109,20 @@ class MailStartupTests(unittest.TestCase):
         with self.assertRaises(EngineError):self.integration.startup()
         self.assertEqual(b'verified adapter bytes',self.library.read_bytes())
 
+    def test_reload_accepts_only_legacy_or_validated_frozen_adapter_bindings(self):
+        generation='adapter-'+'a'*32;frozen=self.settings.mail_adapters/generation/'local_scan.so'
+        frozen.parent.mkdir(parents=True);write(frozen,self.library.read_bytes(),0o644)
+        write_json(self.integration.state,dict(self.value,immutable_adapter=True,adapter=dict(self.value['adapter'],generation=generation)))
+        write(self.include,'local_scan_path = '+str(frozen)+'\n',0o644)
+        from clamshield.mail_integration import MailAdapter
+        self.assertTrue(self.integration.startup()['hook_enabled'])
+        MailAdapter(self.settings).generation.assert_called_once_with(generation)
+        self.assertEqual('local_scan_path = '+str(frozen)+'\n',self.include.read_text())
+        for binding in ('/opt/foreign/local_scan.so',str(frozen.parent/'../local_scan.so')):
+            text='local_scan_path = '+binding+'\n';write(self.include,text,0o644)
+            with self.assertRaises(Conflict):self.integration.startup()
+            self.assertEqual(text,self.include.read_text())
+
     def test_cli_startup_does_not_open_the_application_database(self):
         from clamshield.cli import execute
         with patch('clamshield.cli.Store',side_effect=AssertionError('No database dependency')), \

@@ -117,7 +117,7 @@ class RblDetachTests(unittest.TestCase):
                 patch('clamshield.native_acl_runtime.prepare',return_value={'policy_sha256':'b'*64}) as prepare:
             startup.return_value.guarded.return_value=nullcontext(rbl)
             result=self.controller.startup()
-        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish);clear.assert_not_called();rbl.clear.assert_not_called()
+        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish,library=self.controller.runtime_files()[0]);clear.assert_not_called();rbl.clear.assert_not_called()
         rbl.request_verification.assert_called_once()
         guard.assert_called_once_with(check_configuration=False,startup=True)
         self.assertTrue(result['hook_enabled']);self.assertTrue(result['rbl_verification_required'])
@@ -135,7 +135,7 @@ class RblDetachTests(unittest.TestCase):
             result=self.controller.startup()
         self.assertFalse(result['hook_enabled']);rbl.clear.assert_called_once();clear.assert_not_called()
         rbl.request_verification.assert_not_called()
-        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish)
+        prepare.assert_called_once_with(**rbl.options,publish=rbl.publish,library=self.controller.runtime_files()[0])
         self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private failure',str(result))
 
     def test_verification_queue_failure_cannot_publish_the_native_hook(self):

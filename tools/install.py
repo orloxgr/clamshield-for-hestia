@@ -243,6 +243,7 @@ def install(args,lifecycle):
     progress.stage('[7/10] Recording owned integration files and reloading systemd')
     lifecycle.register(release)
     run('/usr/bin/systemctl', 'daemon-reload')
+    lifecycle.finish_mail_recovery(release)
     progress.stage('[8/10] Checking scanning-data compatibility and archive coverage')
     lifecycle.migrate_signatures()
     lifecycle.migrate_website_coverage()

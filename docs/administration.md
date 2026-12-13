@@ -1092,12 +1092,28 @@ transition for review rather than relaxing permissions.
 
 ### Updating after an interrupted mail refresh
 
-The normal root installer recovers a committed refresh left by 1.15.2 or 1.15.3
-before publishing the new release. No separate recovery script or flag is needed.
-The compatibility controller retains the installed adapter/template identity and
-validates the original snapshots and recorded mutation intents. A ctime-only
+The normal root installer validates a pending mail transition left by an older release
+before publication, then recovers it with the newly published controller. No
+separate recovery script or flag is needed. It validates the original snapshots
+and recorded mutation intents without invoking the older controller that could
+stop or restart Exim. Pending enable targets are rebased to the current immutable
+adapter when necessary; pending disable and uncommitted rollback use the same
+native-preserving controller. A ctime-only
 native configuration change is accepted only when the file identity, complete
 owned bytes, safe metadata, required directives and loaded signature generation
 are verified. Changed bytes or foreign runtime files stop the update for review;
 they are not adopted or overwritten. Existing provider choices and queued mail
 are retained. An interrupted update can be resumed with the same installer.
+
+Refresh and disable reload Exim without stopping its listener or existing SMTP
+connections. Each connection keeps its immutable adapter library; publication does
+not replace the library underneath an older connection. An ordinary unmodified
+Deliver decision keeps the original native envelope, without private custody or
+reinjection. Already committed deliveries can finish during a pending refresh.
+
+Native submission uses the native Exim limits without a separate ClamShield
+30-second deadline. A temporary preparation failure before submission stays
+queued and can resume after the dependency recovers. Older failures explicitly
+recorded as never submitted are revalidated before resuming; uncertain or submitted
+attempts are not resubmitted. Ownership changes and modified private content still
+require review and never authorize delivery to a different account.

@@ -1,11 +1,5 @@
-"""Pre-publication compatibility recovery, bound to the installed mail ABI.
-
-Executed in an isolated interpreter with the installed package on sys.path.
-Only the reviewed lifecycle controller comes from the incoming installer; all
-adapter sources, templates, dependencies and generation identities stay installed.
+"""Verify unchanged native configuration and loaded data during installer recovery.
 """
-import importlib.util
-from pathlib import Path
 
 
 def revalidate_native(settings):
@@ -43,41 +37,3 @@ def revalidate_native(settings):
             raise Conflict('Native ClamAV changed during installer verification')
         write_json(native.record,dict(record,identity=identity,configuration_fingerprint=fingerprint))
         return True
-
-
-def recover(settings,controller):
-    from clamshield import __version__
-    from clamshield.errors import Conflict
-    from clamshield.store import Store
-    from clamshield.hestia import Hestia
-    from clamshield.mail_integration import MailIntegration as Installed,LIBRARY,MACRO,GUARD,DEFAULT
-    from clamshield.mail_adapter import trusted
-
-    if __version__ not in ('1.15.2','1.15.3'):
-        raise Conflict('Unsupported installed mail recovery compatibility version')
-    controller=Path(controller);trusted(controller)
-    spec=importlib.util.spec_from_file_location('clamshield.installer_recovery_controller',controller)
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-
-    class Recovery(module.MailIntegration):
-        def code_identity(self):return Installed.code_identity(self)
-        @staticmethod
-        def guard_text():return Installed.guard_text()
-
-    integration=Recovery(settings,Store(settings.database),Hestia(settings.hestia))
-    # Validate the original snapshots and every intent before any service or
-    # identity mutation. Duplicate legacy intents are compacted by this parser.
-    with integration.locked():
-        journal=integration.transaction()
-        if not journal or journal['action']!='refresh' or not journal.get('committed'):
-            raise Conflict('Installer compatibility recovery requires a committed mail refresh')
-        if journal['target']['code_generation']!=integration.code_identity():
-            raise Conflict('Pending mail refresh belongs to another code generation')
-        for path in (integration.state,integration.owner,LIBRARY,MACRO,GUARD,DEFAULT):
-            key=str(path);before=journal['files'][key];current=integration.snapshot(path)
-            allowed={None if before is None else before['sha256']}|set(journal['expected'].get(key,[]))
-            if (None if current is None else current['sha256']) not in allowed:
-                raise Conflict('Mail runtime changed outside the pending installer recovery')
-        revalidated=revalidate_native(settings)
-    result=integration.recover()
-    return dict(result,installer_compatibility=True,native_revalidated=revalidated)

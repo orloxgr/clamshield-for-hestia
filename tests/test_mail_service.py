@@ -17,6 +17,11 @@ from clamshield.errors import EngineError
 
 
 class MailServiceHealthTests(unittest.TestCase):
+    def setUp(self):
+        from pathlib import Path
+        binding=patch('clamshield.mail_runtime.library_path',return_value=Path('/opt/clamshield-mail/local_scan.so'))
+        binding.start();self.addCleanup(binding.stop)
+
     def test_native_timing_replaces_generated_cap_but_keeps_explicit_overrides(self):
         import tempfile
         from pathlib import Path
@@ -216,7 +221,7 @@ class MailBrokerTests(unittest.TestCase):
         with (DnsFixture(lambda data,*_:reply(data,['127.0.0.2'])) as dns,
               patch('clamshield.rbl_mail.RblRuntime.load',return_value=applied),
               patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver())):
-            self.assertEqual((3,'custody'),self.exchange(rbl_revision=revision,rbl_eligibility='1:1'))
+            self.assertEqual((4,'custody'),self.exchange(rbl_revision=revision,rbl_eligibility='1:1'))
             self.assertEqual(1,len(dns.events))
         own=self.policies.decisions(self.alice)['decisions'][0]['detail']
         other=self.policies.decisions(self.bob)['decisions'][0]['detail']
@@ -298,11 +303,11 @@ class MailBrokerTests(unittest.TestCase):
             rows=self.policies.decisions(context)['decisions']
             self.assertEqual('incomplete',rows[0]['classification'])
 
-    def test_smtp_and_batched_smtp_keep_durable_clean_custody(self):
+    def test_smtp_and_batched_smtp_keep_clean_delivery_native(self):
         self.enable()
         for flags in (1,3):
             self.request=replace(self.request_for(),flags=flags)
-            self.assertEqual((3,'custody'),self.exchange())
+            self.assertEqual((0,'unmanaged'),self.exchange())
 
     def test_native_mime_policy_rejects_unmanaged_but_does_not_invent_malware_for_managed(self):
         self.assertEqual((1,'reject'),self.exchange(native_mime='1'));self.assertEqual(0,self.scans)
@@ -310,7 +315,7 @@ class MailBrokerTests(unittest.TestCase):
             detail=self.policies.decisions(context)['decisions'][0]['detail']
             self.assertEqual('native-mime',detail['classification']);self.assertEqual(0,detail['native_mime']['score_contribution'])
         self.request=replace(self.request,message_id='mime-managed')
-        self.enable();self.assertEqual((3,'custody'),self.exchange(native_mime='1'))
+        self.enable();self.assertEqual((0,'unmanaged'),self.exchange(native_mime='1'))
         for context in (self.alice,self.bob):
             detail=self.policies.decisions(context)['decisions'][0]['detail']
             self.assertEqual(('clean','deliver'),(detail['classification'],detail['action']))
@@ -322,7 +327,7 @@ class MailBrokerTests(unittest.TestCase):
             # Independent source identity, never repeat custody of one request.
             self.request=replace(self.request,message_id='mixed-'+classification)
             self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True,spam_action='tag'))
-            self.assertEqual((3,'custody'),self.exchange(**fields))
+            self.assertEqual((4 if classification=='native-mime' else 3,'custody'),self.exchange(**fields))
             row=self.custody.list(self.bob)['messages'][0]
             with self.store.connection() as db:
                 detail=json.loads(db.execute('SELECT detail FROM mail_recipients WHERE id=? AND owner=? AND identity=?',
@@ -354,16 +359,18 @@ class MailBrokerTests(unittest.TestCase):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True))
         with patch('clamshield.native_rejection.NativeRejection.delegated',return_value={('bob',self.ids['bob'],'bob.test')}), \
                 patch('clamshield.native_spam.rejection_threshold',return_value=dict(required_score=10,source='fixture')):
-            self.assertEqual((3,'custody'),self.exchange(native_mime='1',native_score='0'))
+            self.assertEqual((4,'custody'),self.exchange(native_mime='1',native_score='0'))
         self.assertEqual('quarantine',self.custody.list(self.bob)['messages'][0]['action'])
 
-    def test_clean_managed_recipients_get_bound_custody_and_await_native_proof(self):
-        self.enable();self.assertEqual((3,'custody'),self.exchange());self.assertEqual(1,self.scans)
+    def test_clean_managed_recipients_stay_native_without_private_custody(self):
+        self.enable();self.assertEqual((0,'unmanaged'),self.exchange());self.assertEqual(1,self.scans)
         for context in (self.alice,self.bob):
-            row=self.custody.list(context)['messages'][0]
-            self.assertEqual('deliver',row['action']);self.assertEqual('prepared',row['status'])
-            self.assertEqual('response_sent',row['source_status'])
-        with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM mail_delivery_attempts').fetchone()[0])
+            self.assertEqual([],self.custody.list(context)['messages'])
+            result=self.policies.decisions(context)['decisions'][0]
+            self.assertEqual('clean',result['classification']);self.assertEqual('deliver',result['action'])
+        with self.store.connection() as db:
+            self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
+            self.assertEqual(0,db.execute('SELECT count(*) FROM mail_delivery_attempts').fetchone()[0])
 
     def test_native_dnsbl_context_is_retained_in_each_owners_selected_policy_record(self):
         self.enable();self.assertEqual((3,'custody'),self.exchange(native_dnsbl=('private-key.zen.dq.spamhaus.net','127.0.0.2')))
@@ -379,10 +386,10 @@ class MailBrokerTests(unittest.TestCase):
             self.assertEqual(('spam','junk',False),(detail['classification'],detail['action'],detail['scan_complete']))
             self.assertEqual(['127.0.0.2'],detail['native_dnsbl']['listing_codes'])
 
-    def test_mixed_unmanaged_recipient_stays_native_and_others_are_captured(self):
+    def test_mixed_managed_and_unmanaged_clean_recipients_both_stay_native(self):
         self.policies.save(self.native.authorize('admin','alice'),'alice.test','',dict(enabled=True))
-        self.assertEqual((4,'custody'),self.exchange())
-        self.assertEqual(1,len(self.custody.list(self.alice)['messages']))
+        self.assertEqual((0,'unmanaged'),self.exchange())
+        self.assertEqual([],self.custody.list(self.alice)['messages'])
         self.assertEqual([],self.custody.list(self.bob)['messages'])
 
     def test_mixed_reject_retains_only_that_copy_without_rejecting_sibling(self):
@@ -464,7 +471,7 @@ class MailBrokerTests(unittest.TestCase):
         self.assertEqual('accepted',row['detail']['smtp_outcome'])
 
     def test_prior_native_score_is_stored_separately_from_the_selected_policy_score(self):
-        self.enable();self.assertEqual((3,'custody'),self.exchange(native_score='10000'))
+        self.enable();self.assertEqual((0,'unmanaged'),self.exchange(native_score='10000'))
         row=self.policies.decisions(self.alice)['decisions'][0]
         self.assertEqual(dict(score=1000,source='native-exim-acl'),row['detail']['native_spamassassin'])
         self.assertEqual(0,row['detail']['spam_score']);self.assertEqual('deliver',row['action'])
@@ -488,7 +495,7 @@ class MailBrokerTests(unittest.TestCase):
         delegated={('alice',self.ids['alice'],'alice.test'),('bob',self.ids['bob'],'bob.test')}
         with patch('clamshield.native_rejection.NativeRejection.delegated',return_value=delegated), \
                 patch('clamshield.native_spam.rejection_threshold') as threshold:
-            self.assertEqual((3,'custody'),self.exchange(native_score='10000'))
+            self.assertEqual((0,'unmanaged'),self.exchange(native_score='10000'))
         threshold.assert_not_called()
 
     def test_delegated_unmanaged_native_rejection_uses_original_strict_threshold(self):
@@ -538,7 +545,7 @@ class MailBrokerTests(unittest.TestCase):
         with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT count(*) FROM mail_transactions').fetchone()[0])
 
     def test_history_storage_and_custody_failures_do_not_reject_original_native_message(self):
-        self.enable()
+        self.enable();self.report['spam_score']=10
         for phase,attribute in [('record','policies.record'),('stage','custody.stage'),('arm','acceptance.arm')]:
             with self.subTest(phase=phase):
                 broker=self.broker();target,name=attribute.split('.')
@@ -584,7 +591,7 @@ class MailBrokerTests(unittest.TestCase):
         for capability,hits in ((False,[dict(engine='clamav',signature='Known.Malware',category='malware')]),(True,[])):
             self.request=self.request_for();self.report['detections']=hits;broker=self.broker()
             with patch.object(broker.custody,'stage',side_effect=OSError('Storage unavailable')):
-                self.assertEqual((5,'error'),self.exchange(broker,tags_supported=capability))
+                self.assertEqual((5,'error') if hits else (0,'unmanaged'),self.exchange(broker,tags_supported=capability))
             self.assertEqual(44,len(self.last_response))
 
     def test_fallback_does_not_reuse_a_recreated_owners_subject_mark(self):

@@ -11,7 +11,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from clamshield.atomic import write_json
-from clamshield.errors import Conflict
+from clamshield.errors import Conflict,EngineError
 from clamshield.installation import Installation,UNITS,TIMERS,CONTROLLERS
 from clamshield.resources import DEFAULTS,render,revision
 from clamshield.settings import Settings
@@ -433,29 +433,37 @@ time.sleep(60)
             with self.assertRaisesRegex(Conflict,'did not finish'):self.installation.recover_configuration()
         self.assertTrue(self.installation.install_journal.exists());self.assertTrue((self.settings.state/'resources-activation.json').exists())
 
-    def test_interrupted_mail_transition_is_recovered_before_code_publication(self):
+    def test_invalid_pending_mail_metadata_is_refused_without_running_old_code(self):
         path=self.settings.state/'mail-integration-journal.json';write_json(path,{})
-        package=self.release/'src/clamshield';package.mkdir(parents=True)
-        (package/'__init__.py').write_text('')
-        (package/'settings.py').write_text('class Settings:\n def __init__(self,state,hestia):self.state,self.hestia,self.database=state,hestia,state/"state.sqlite3"\n')
-        (package/'store.py').write_text('class Store:\n def __init__(self,path):pass\n')
-        (package/'hestia.py').write_text('class Hestia:\n def __init__(self,path):pass\n')
-        (package/'mail_integration.py').write_text('''class MailIntegration:
- def __init__(self,settings,store,hestia):self.settings=settings
- def recover(self):
-  (self.settings.state/'mail-integration-journal.json').unlink()
-  return {'recovered':True,'source':__file__}
-''')
-        result=self.installation.recover_mail_configuration()
-        self.assertEqual(str(package/'mail_integration.py'),result['source'])
-        self.assertFalse(path.exists());self.assertEqual(self.release,self.installation.target.resolve())
-        self.assertEqual([],self.installation.calls)
+        with patch('clamshield.installation.subprocess.run') as old:
+            with self.assertRaises(EngineError):self.installation.recover_mail_configuration()
+            old.assert_not_called()
+        self.assertTrue(path.exists());self.assertEqual([],self.installation.calls)
 
-    def test_mail_recovery_cannot_report_success_while_its_journal_remains(self):
-        path=self.settings.state/'mail-integration-journal.json';write_json(path,{})
-        with patch('clamshield.installation.subprocess.run',return_value=subprocess.CompletedProcess([],0,b'{"recovered":true}',b'')):
+    def test_pending_disable_is_validated_without_running_the_old_stop_controller(self):
+        path=self.settings.state/'mail-integration-journal.json'
+        write_json(path,dict(action='disable',committed=True))
+        manager=Mock();manager.state=self.settings.state/'mail-integration.json';manager.owner=self.settings.state/'mail-integration-owner.json'
+        from clamshield.mail_integration import LIBRARY,MACRO,GUARD,DEFAULT
+        files=(manager.state,manager.owner,LIBRARY,MACRO,GUARD,DEFAULT)
+        manager.transaction.return_value=dict(files={str(p):None for p in files},expected={})
+        manager.snapshot.return_value=None
+        with patch('clamshield.mail_integration.MailIntegration',return_value=manager),patch('clamshield.installation.subprocess.run') as old:
+            self.assertEqual(dict(deferred=True,completed_after_publication=True),self.installation.recover_mail_configuration())
+            manager.recover.assert_not_called();old.assert_not_called()
+            manager.snapshot.return_value={'sha256':'foreign'}
             with self.assertRaises(Conflict):self.installation.recover_mail_configuration()
         self.assertTrue(path.exists());self.assertEqual([],self.installation.calls)
+
+    def test_deferred_refresh_uses_the_published_controller_and_requires_completion(self):
+        path=self.settings.state/'mail-integration-journal.json';write_json(path,dict(action='refresh',committed=True))
+        manager=Mock();manager.recover.return_value={'recovered':True,'completed':'refresh'}
+        with patch('clamshield.installer_mail_recovery.revalidate_native') as revalidate,patch('clamshield.mail_integration.MailIntegration',return_value=manager) as create:
+            with self.assertRaises(Conflict):self.installation.finish_mail_recovery(self.release)
+            manager.recover.side_effect=lambda:(path.unlink() or {'recovered':True,'completed':'refresh'})
+            self.assertTrue(self.installation.finish_mail_recovery(self.release)['recovered'])
+            self.assertEqual(self.release,create.call_args.kwargs['code_generation'])
+            self.assertEqual(2,revalidate.call_count)
 
     def test_linked_or_writable_recovery_metadata_is_refused_before_controllers(self):
         path=self.settings.state/'resources-activation.json';path.symlink_to(self.custody)

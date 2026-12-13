@@ -39,9 +39,10 @@ def policy_hook_configured(settings):
         trusted(MACRO)
         macro=MACRO.read_text()
         if macro==MACRO_TEXT:
-            if not runtime_hook_ready():raise EngineError('Owned mail policy hook is unavailable')
+            if not runtime_hook_ready(settings):raise EngineError('Owned mail policy hook is unavailable')
         elif macro!=LEGACY_MACRO_TEXT:raise EngineError('Owned mail policy hook configuration changed')
-        if sha(LIBRARY)!=current['adapter']['library_sha256']:
+        from .mail_runtime import library_path
+        if sha(library_path(settings,current))!=current['adapter']['library_sha256']:
             raise EngineError('Owned mail policy hook library changed')
         return True
     except (OSError,ValueError,KeyError,TypeError,EngineError) as error:

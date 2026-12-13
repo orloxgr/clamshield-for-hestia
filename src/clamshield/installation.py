@@ -262,29 +262,36 @@ class Installation:
     def recover_mail_configuration(self):
         path=self.settings.state/'mail-integration-journal.json'
         if not path.exists() and not path.is_symlink():return None
-        pending=self.read(path);release=self.target.resolve();self.code(release)
-        # Recovery must agree with the still-installed broker, adapter source
-        # and guard templates, rather than importing the unpublished checkout.
-        script=('import sys,json;from pathlib import Path;sys.path.insert(0,sys.argv[1]);'
-                'import clamshield;from clamshield.settings import Settings;from clamshield.store import Store;'
-                'from clamshield.hestia import Hestia;from clamshield.mail_integration import MailIntegration;'
-                'settings=Settings(state=Path(sys.argv[2]),hestia=Path(sys.argv[3]));'
-                'compat=sys.argv[4]=="refresh" and getattr(clamshield,"__version__",None) in ("1.15.2","1.15.3");'
-                'result=(__import__("runpy").run_path(sys.argv[5])["recover"](settings,sys.argv[6]) if compat else '
-                'MailIntegration(settings,Store(settings.database),Hestia(settings.hestia)).recover());'
-                'print(json.dumps(result))')
-        source=Path(__file__).resolve().parent
-        action='refresh' if pending.get('action')=='refresh' and pending.get('committed') is True else ''
-        result=subprocess.run(['/usr/bin/python3','-I','-B','-c',script,str(release/'src'),
-                               str(self.settings.state),str(self.settings.hestia),action,
-                               str(source/'installer_mail_recovery.py'),str(source/'mail_integration.py')],capture_output=True,check=True)
-        value=json.loads(result.stdout)
-        if not isinstance(value,dict) or value.get('recovered') is not True or path.exists() or path.is_symlink():
-            raise Conflict('Installed mail integration recovery did not finish before code publication')
+        self.read(path);self.code(self.target.resolve())
+        # Validate before publication, finish with the newly published controller.
+        # This includes disable and rollback: older controllers also stopped or
+        # restarted native Exim on those paths. Never invoke them during update.
+        from .mail_integration import MailIntegration,LIBRARY,MACRO,GUARD,DEFAULT
         from .store import Store
+        from .hestia import Hestia
+        integration=MailIntegration(self.settings,Store(self.settings.database),Hestia(self.settings.hestia))
+        journal=integration.transaction()
+        for item in (integration.state,integration.owner,LIBRARY,MACRO,GUARD,DEFAULT):
+            before=journal['files'][str(item)];current=integration.snapshot(item)
+            allowed={None if before is None else before['sha256']}|set(journal['expected'].get(str(item),[]))
+            if (None if current is None else current['sha256']) not in allowed:
+                raise Conflict('Pending mail transition contains foreign changes; native delivery retained')
+        return dict(deferred=True,completed_after_publication=True)
+
+    def finish_mail_recovery(self,release):
+        path=self.settings.state/'mail-integration-journal.json'
+        if not path.exists():return None
+        from .mail_integration import MailIntegration
+        from .installer_mail_recovery import revalidate_native
+        from .store import Store
+        from .hestia import Hestia
+        revalidate_native(self.settings)
+        integration=MailIntegration(self.settings,Store(self.settings.database),Hestia(self.settings.hestia),code_generation=release)
+        result=integration.recover()
+        if not result.get('recovered') or path.exists():raise Conflict('Mail transition recovery remains pending')
         Store(self.settings.database).audit(dict(actor='clamshield-installer',owner='@admin',identity=''),
-                                           'installation.configuration_recovered',path.name,value)
-        return value
+            'installation.configuration_recovered',path.name,result)
+        return result
 
     def migrate_signatures(self):
         """Complete retained data compatibility before opening the install gate."""

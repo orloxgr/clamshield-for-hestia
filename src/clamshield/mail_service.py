@@ -45,7 +45,11 @@ def hook_status():
         return {'connected':False,'hook_error':service_error(exc,'hook-check')}
     if result.returncode:
         return {'connected':False,'hook_error':{'phase':'hook-check','type':'ExitStatus','exit_code':result.returncode}}
-    connected=result.stdout.strip()=='local_scan_path = '+str(LIBRARY)
+    try:
+        from .mail_runtime import library_path
+        connected=result.stdout.strip()=='local_scan_path = '+str(library_path(Settings()))
+    except (OSError,ValueError,ClamShieldError) as exc:
+        return {'connected':False,'hook_error':service_error(exc,'hook-check')}
     return {'connected':connected,**({} if connected else {'hook_error':{'phase':'hook-check','type':'BindingMismatch'}})}
 
 
@@ -202,13 +206,8 @@ class MailBroker:
                     elif not native_av[index] and decision['action']!='reject' and decision.get('native_dnsbl') is None and not native_rbl_uncertain:
                         decision.update(action='deliver',classification='unmanaged',scan_complete=True)
                 elif decision['action']!='reject':decision.update(action='deliver',classification='incomplete',scan_complete=False)
-            # Exim reports an accepted blackhole as exit1 for non-SMTP input.
-            # Taking custody of an unchanged local message therefore makes its
-            # caller (including Exim's bounce generator) report failure. Keep
-            # such delivery native after the same scan/policy/identity checks.
-            # SMTP/BSMTP custody and explicit quarantine/junk/tag stay unchanged.
-            if policy['enabled'] and decision['action']=='deliver' and decision['scan_complete'] and request.flags&1:
-                decision['capture']=True
+            # Unmodified Deliver stays in the original native envelope. A
+            # completed scan does not require private custody/reinjection.
             decision.update(smtp_outcome='pending',policy_action=decision['action'],policy_classification=decision['classification'])
             items.append({'context':context,'target':target,'decision':decision,'managed':policy['enabled']})
         decisions=transaction_decisions([item['decision'] for item in items])
@@ -369,10 +368,9 @@ def serve(settings=None):
         while not stop.is_set():
             phase='acceptance-recovery'
             try:
-                from .mail_runtime import may_deliver
                 acceptance.recover()
                 phase='delivery-maintenance'
-                delivery.once() if may_deliver(settings) else delivery.recover()
+                delivery.once()
                 maintenance_ok[0]=time.monotonic()
             except Exception as exc:
                 count('maintenance_errors')

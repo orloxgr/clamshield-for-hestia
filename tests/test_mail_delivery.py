@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 import threading
 import unittest
 from dataclasses import replace
@@ -16,6 +18,15 @@ from clamshield.mail_bridge import process_start
 
 
 class NativeEvidenceTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform=='linux' and os.geteuid()==0,'Root native process contract')
+    def test_default_submission_waits_beyond_30_seconds_without_killing_native_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary=Path(directory)/'native-fixture';marker=Path(directory)/'accepted'
+            binary.write_text('#!/usr/bin/python3\nimport sys,time,pathlib\nsys.stdin.buffer.read()\ntime.sleep(31)\npathlib.Path('+repr(str(marker))+').write_text("accepted")\n')
+            binary.chmod(0o755);native=NativeExim(binary=binary);spawned=[]
+            self.assertIsNone(native.timeout)
+            self.assertEqual(0,native.submit('a'*32,'from@test','to@test',b'Subject: fixture\n\nbody',spawned.append))
+            self.assertTrue(marker.exists());self.assertEqual(1,len(spawned))
     def test_selected_delivery_tags_subject_by_classification_and_preserves_mime(self):
         original=b'Subject: =?UTF-8?B?VGVzdA==?=\r\n\tfolded\r\nContent-Type: application/octet-stream\r\n\r\n\x00body\xff\r\n'
         for category,label in [('malware','MALWARE'),('phishing','PHISHING'),('spam','SPAM'),('blocked-sender','BLOCKED SENDER')]:
@@ -101,6 +112,31 @@ class MailDeliveryTests(unittest.TestCase):
         native.submit.side_effect=lambda attempt,sender,recipient,data,spawned:spawned(os.getpid())
         return MailDelivery(self.settings,self.store,self.native,native),native
 
+    def test_temporary_log_absence_keeps_delivery_ready_and_resumes_once(self):
+        self.capture(actions=('junk','deliver'));worker,native=self.worker()
+        native.checkpoint.side_effect=FileNotFoundError('Temporary rotation gap')
+        worker.once();native.submit.assert_not_called()
+        self.assertEqual('ready',self.custody.list(self.alice)['messages'][0]['status'])
+        native.checkpoint.side_effect=None
+        self.assertEqual('native_queued',worker.once()['state'])
+        worker.once();self.assertEqual(1,native.submit.call_count)
+
+    def test_legacy_failed_row_without_attempt_is_revalidated_and_submitted_once(self):
+        self.capture(actions=('junk','deliver'));worker,native=self.worker()
+        ident=self.delivery(self.alice)
+        with self.store.connection(True) as db:
+            db.execute("UPDATE mail_recipients SET status='native_failed',error=? WHERE id=?",('Native ownership, private content or mail service unavailable; not submitted',ident))
+        self.assertEqual('native_queued',worker.once()['state'])
+        worker.once();self.assertEqual(1,native.submit.call_count)
+
+    def test_temporary_checkpoint_failure_after_preparation_retains_same_attempt(self):
+        self.capture(actions=('junk','deliver'));worker,native=self.worker();attempt=worker.prepare()
+        native.checkpoint.side_effect=FileNotFoundError('Temporary log gap')
+        self.assertEqual('prepared',worker.once()['state']);native.submit.assert_not_called()
+        native.checkpoint.side_effect=None
+        result=worker.once();self.assertEqual(attempt,result['attempt']);self.assertEqual('native_queued',result['state'])
+        worker.once();self.assertEqual(1,native.submit.call_count)
+
     def test_prepared_or_unreleased_capture_never_enters_native_delivery(self):
         worker,native=self.worker()
         self.custody.stage(self.request,self.items())
@@ -132,16 +168,15 @@ class MailDeliveryTests(unittest.TestCase):
         worker.once();self.assertEqual('native_queued',self.custody.list(self.alice)['messages'][0]['status'])
         with self.assertRaises(Conflict):worker.submit(first['attempt'])
 
-    def test_refresh_gate_between_preparation_and_submission_retains_same_attempt_for_resume(self):
+    def test_pending_refresh_does_not_block_known_unsubmitted_committed_delivery(self):
+        from clamshield.atomic import write_json
         captured=self.capture(actions=('junk','deliver'));worker,native=self.worker()
-        body=self.blob(captured['transaction_id']);attempt=worker.prepare();before=body.read_bytes()
-        with patch('clamshield.mail_runtime.may_deliver',side_effect=[True,False,False]):
-            held=worker.once()
-        self.assertEqual('prepared',held['state']);self.assertEqual(attempt,held['attempt'])
-        native.submit.assert_not_called();self.assertEqual(before,body.read_bytes())
+        attempt=worker.prepare();body=self.blob(captured['transaction_id']);before=body.read_bytes()
+        write_json(self.settings.state/'mail-integration-journal.json',dict(action='refresh',phase='refreshing',review_required=True))
         result=worker.once()
         self.assertEqual(attempt,result['attempt']);self.assertEqual('native_queued',result['state'])
         self.assertEqual(1,native.submit.call_count)
+        worker.once();self.assertEqual(1,native.submit.call_count)
 
     def test_controller_gate_waits_for_submitting_journal_but_never_locks_native_callback(self):
         self.capture(actions=('junk','deliver'));worker,native=self.worker();attempt=worker.prepare()

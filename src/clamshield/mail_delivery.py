@@ -105,7 +105,7 @@ class NativeExim:
     The trusted -oMr reference is logged on native acceptance. Exit status alone
     is insufficient. An absent/rotated/truncated log cannot prove non-delivery.
     """
-    def __init__(self, binary='/usr/sbin/exim4', log='/var/log/exim4/mainlog', *, timeout=30):
+    def __init__(self, binary='/usr/sbin/exim4', log='/var/log/exim4/mainlog', *, timeout=None):
         self.binary, self.log, self.timeout = Path(binary), Path(log), timeout
 
     def _open_log(self, path):
@@ -289,11 +289,9 @@ class MailDelivery:
 
     def prepare(self):
         """Caller serializes workers; journal before creating private send bytes."""
-        from .mail_runtime import may_deliver
-        if not may_deliver(self.settings):return None
         with self.custody.locked() as root:
             with self.store.connection() as db:
-                row=db.execute("SELECT r.* FROM mail_recipients r JOIN mail_transactions t ON t.id=r.transaction_id WHERE r.status IN ('ready','release_queued') AND t.status='committed' AND NOT EXISTS(SELECT 1 FROM mail_delivery_attempts a WHERE a.recipient_id=r.id) ORDER BY r.created,r.id LIMIT 1").fetchone()
+                row=db.execute("SELECT r.* FROM mail_recipients r JOIN mail_transactions t ON t.id=r.transaction_id WHERE r.status IN ('ready','release_queued') AND t.status='committed' AND NOT EXISTS(SELECT 1 FROM mail_delivery_attempts a WHERE a.recipient_id=r.id) ORDER BY r.updated,r.created,r.id LIMIT 1").fetchone()
             if row is None: return None
             row=dict(row)
             try:
@@ -314,11 +312,17 @@ class MailDelivery:
                 metadata={'sha256':hashlib.sha256(data).hexdigest(),'size':len(data),'checkpoint':self.native.checkpoint(),
                           'sender':transaction['metadata']['envelope']['sender'],'recipient':row['recipient'],'pid':None,
                           'released':row['status']=='release_queued','subject_classification':classification}
-            except (OSError,ClamShieldError):
+            except (AccessDenied,Conflict):
                 # An unavailable old account must not starve other recipients.
                 with self.store.connection(True) as db:
-                    db.execute("UPDATE mail_recipients SET status='native_failed',error=?,updated=? WHERE id=? AND status IN ('ready','release_queued')",('Native ownership, private content or mail service unavailable; not submitted',time.time(),row['id']))
+                    db.execute("UPDATE mail_recipients SET status='native_failed',error=?,updated=? WHERE id=? AND status IN ('ready','release_queued')",('Native ownership or private content validation requires review; not submitted',time.time(),row['id']))
                     self.store.audit({'actor':'clamshield-mail','owner':row['owner'],'identity':row['identity']},'mail.delivery_blocked',row['id'],{'submitted':False},db)
+                return None
+            except (OSError,ClamShieldError):
+                # No native process has been started. A transient dependency
+                # failure remains queued; rotate it behind other ready rows.
+                with self.store.connection(True) as db:
+                    db.execute("UPDATE mail_recipients SET error=?,updated=? WHERE id=?",('Delivery preparation temporarily unavailable; not submitted',time.time(),row['id']))
                 return None
             now=time.time()
             with self.store.connection(True) as db:
@@ -345,6 +349,23 @@ class MailDelivery:
             if attempt['status']!='preparing': raise Conflict('Delivery preparation journal changed')
             db.execute("UPDATE mail_delivery_attempts SET status='prepared',metadata=?,updated=? WHERE id=?",(encode(metadata),time.time(),attempt_id))
             db.execute("UPDATE mail_recipients SET status='delivery_pending',updated=? WHERE id=? AND status='delivery_preparing'",(time.time(),attempt['recipient_id']))
+
+    def _resume_unsubmitted(self):
+        with self.store.connection(True) as db:
+            now=time.time()
+            db.execute("""UPDATE mail_recipients SET status=CASE WHEN action='quarantine' THEN 'release_queued' ELSE 'ready' END,error=NULL,updated=?
+                WHERE status='native_failed' AND error=? AND (action IN ('deliver','tag','junk') OR
+                  (action='quarantine' AND EXISTS(SELECT 1 FROM audit a WHERE a.action='mail.release_queued' AND a.subject=mail_recipients.id AND a.owner=mail_recipients.owner AND a.identity=mail_recipients.identity)))
+                AND NOT EXISTS(SELECT 1 FROM mail_delivery_attempts a WHERE a.recipient_id=mail_recipients.id)
+                AND EXISTS(SELECT 1 FROM mail_transactions t WHERE t.id=mail_recipients.transaction_id AND t.status='committed')""",
+                (now,'Native ownership, private content or mail service unavailable; not submitted'))
+            rows=db.execute("SELECT id,recipient_id,metadata FROM mail_delivery_attempts WHERE status='preparation_failed' AND error IN (?,?)",
+                ('Private send preparation changed; no native submission was attempted','Delivery validation changed before native submission')).fetchall()
+            for row in rows:
+                meta=json.loads(row['metadata'])
+                if meta.get('pid') is not None:continue
+                db.execute("UPDATE mail_delivery_attempts SET status='preparing',error=NULL,updated=? WHERE id=?",(now,row['id']))
+                db.execute("UPDATE mail_recipients SET status='delivery_preparing',error=NULL,updated=? WHERE id=?",(now,row['recipient_id']))
 
     def _recover_preparations(self):
         recovered=failed=0
@@ -382,11 +403,14 @@ class MailDelivery:
                         os.fchmod(fd,0o400);os.fsync(fd);meta['fingerprint']=attributes(os.fstat(fd))
                     finally:os.close(fd)
                     os.fsync(root);self._prepared(attempt['id'],meta);recovered+=1
-                except (OSError,ClamShieldError):
+                except (AccessDenied,Conflict):
                     with self.store.connection(True) as db:
-                        db.execute("UPDATE mail_delivery_attempts SET status='preparation_failed',error=?,updated=? WHERE id=?",('Private send preparation changed; no native submission was attempted',time.time(),attempt['id']))
+                        db.execute("UPDATE mail_delivery_attempts SET status='preparation_failed',error=?,updated=? WHERE id=?",('Private send validation requires review; not submitted',time.time(),attempt['id']))
                         db.execute("UPDATE mail_recipients SET status='native_failed',error=?,updated=? WHERE id=?",('Private send preparation requires review; not submitted',time.time(),attempt['recipient_id']))
                     failed+=1
+                except (OSError,ClamShieldError):
+                    with self.store.connection(True) as db:
+                        db.execute("UPDATE mail_delivery_attempts SET error=?,updated=? WHERE id=?",('Send preparation temporarily unavailable; not submitted',time.time(),attempt['id']))
         return {'mail_delivery_prepared_recovered':recovered,'mail_delivery_preparation_failed':failed}
 
     def _data(self, root, attempt):
@@ -403,9 +427,11 @@ class MailDelivery:
 
     def submit(self, attempt_id):
         """Only prepared attempts can run. Submitting/uncertain never run again."""
-        from .mail_runtime import may_deliver,submission_guard
+        from .mail_runtime import submission_guard
         with submission_guard(self.settings):
-            if not may_deliver(self.settings):raise Conflict('Mail integration must be active before native submission')
+            # Already committed custody is independent of capture/refresh
+            # admission. The frozen send bytes, owner and unused attempt below
+            # remain authoritative even when the optional hook is unavailable.
             with self.custody.locked() as root:
                 with self.store.connection() as db:
                     attempt=self._row(attempt_id,db)
@@ -507,28 +533,29 @@ class MailDelivery:
         return state
 
     def once(self):
-        from .mail_runtime import may_deliver
-        if not may_deliver(self.settings):return self.recover()|{'mail_integration_inactive':True}
         with self.locked():
+            self._resume_unsubmitted()
             self._recover_preparations()
             with self.store.connection() as db:
                 pending=[row['id'] for row in db.execute("SELECT id FROM mail_delivery_attempts WHERE status IN ('submitting','uncertain','native_queued') ORDER BY created LIMIT 100")]
-                prepared=db.execute("SELECT id FROM mail_delivery_attempts WHERE status='prepared' ORDER BY created LIMIT 1").fetchone()
+                prepared=db.execute("SELECT id FROM mail_delivery_attempts WHERE status='prepared' ORDER BY updated,created LIMIT 1").fetchone()
             for attempt in pending:self.reconcile(attempt)
             attempt=prepared['id'] if prepared else self.prepare()
             try:
                 state=self.submit(attempt) if attempt else None
-            except (OSError,ClamShieldError):
-                # A controller can gate between preparation and submission.
-                # Retain the prepared attempt for resumption after refresh.
-                if not may_deliver(self.settings):
-                    return {'attempt':attempt,'state':'prepared','mail_integration_inactive':True}
+            except (AccessDenied,Conflict):
                 with self.store.connection(True) as db:
                     row=self._row(attempt,db)
                     if row['status']!='prepared':raise
-                    db.execute("UPDATE mail_delivery_attempts SET status='preparation_failed',error=?,updated=? WHERE id=?",('Delivery validation changed before native submission',time.time(),attempt))
+                    db.execute("UPDATE mail_delivery_attempts SET status='preparation_failed',error=?,updated=? WHERE id=?",('Native send validation requires review; not submitted',time.time(),attempt))
                     db.execute("UPDATE mail_recipients SET status='native_failed',error=?,updated=? WHERE id=?",('Delivery validation changed; not submitted',time.time(),row['recipient_id']))
                 state='preparation_failed'
+            except (OSError,ClamShieldError):
+                with self.store.connection(True) as db:
+                    row=self._row(attempt,db)
+                    if row['status']!='prepared':raise
+                    db.execute("UPDATE mail_delivery_attempts SET error=?,updated=? WHERE id=?",('Native submission temporarily unavailable; not submitted',time.time(),attempt))
+                state='prepared'
             if state=='native_queued':
                 with self.store.connection() as db:row=self._row(attempt,db)
                 try:self.native.run_queue(row['native_id'])
@@ -540,6 +567,7 @@ class MailDelivery:
     def recover(self):
         try:
             with self.locked():
+                self._resume_unsubmitted()
                 result=self._recover_preparations()
                 with self.store.connection() as db:
                     pending=[row['id'] for row in db.execute("SELECT id FROM mail_delivery_attempts WHERE status IN ('submitting','uncertain','native_queued') ORDER BY created LIMIT 100")]

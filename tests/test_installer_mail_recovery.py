@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock,patch
 
 from clamshield.errors import Conflict,EngineError
-from clamshield.installer_mail_recovery import revalidate_native,recover
+from clamshield.installer_mail_recovery import revalidate_native
 from clamshield.native_configuration import digest
 
 
@@ -78,26 +78,3 @@ class InstallerMailRecoveryTests(unittest.TestCase):
         self.native.ready.side_effect=lambda manifest:self.record.update(identity=[9,9]) or (3,4)
         with self.assertRaises(Conflict):revalidate_native(self.settings)
         self.write.assert_not_called()
-
-    def test_compatibility_controller_keeps_installed_code_and_guard_authority(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path=Path(directory)/'controller.py'
-            path.write_text('''from contextlib import nullcontext
-class MailIntegration:
- def __init__(self,*args):self.state='state';self.owner='owner'
- def locked(self):return nullcontext()
- def transaction(self):return {'action':'refresh','committed':True,'target':{'code_generation':'installed'},'files':{p:None for p in ('state','owner','library','macro','guard','default')},'expected':{}}
- def snapshot(self,path):return None
- def code_identity(self):raise AssertionError('Incoming identity must not be used')
- def guard_text(self):raise AssertionError('Incoming template must not be used')
- def recover(self):return {'recovered':True,'source':self.code_identity(),'guard':self.guard_text()}
-''')
-            with patch('clamshield.__version__','1.15.2'),patch('clamshield.mail_adapter.trusted'),\
-                    patch('clamshield.mail_integration.MailIntegration.code_identity',return_value='installed'),\
-                    patch('clamshield.mail_integration.MailIntegration.guard_text',return_value='installed guard'),\
-                    patch('clamshield.mail_integration.LIBRARY','library'),patch('clamshield.mail_integration.MACRO','macro'),\
-                    patch('clamshield.mail_integration.GUARD','guard'),patch('clamshield.mail_integration.DEFAULT','default'),\
-                    patch('clamshield.installer_mail_recovery.revalidate_native',return_value=True),\
-                    patch('clamshield.store.Store'),patch('clamshield.hestia.Hestia'):
-                value=recover(self.settings,path)
-            self.assertEqual(dict(recovered=True,source='installed',guard='installed guard',installer_compatibility=True,native_revalidated=True),value)

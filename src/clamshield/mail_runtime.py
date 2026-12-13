@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import re
 
 from .errors import EngineError
 
@@ -58,6 +59,18 @@ def fingerprint(path):
     return {name:getattr(info,name) for name in ('st_dev','st_ino','st_size','st_mtime_ns','st_ctime_ns','st_uid','st_gid','st_mode','st_nlink')}
 
 
+def library_path(settings,current=None):
+    current=state(settings) if current is None else current
+    if current and current.get('immutable_adapter') is True:
+        adapter=current.get('adapter')
+        generation=adapter.get('generation') if isinstance(adapter,dict) else None
+        if not isinstance(generation,str) or not re.fullmatch(r'adapter-[a-f0-9]{32}',generation):
+            raise EngineError('Invalid immutable mail adapter generation')
+        return settings.mail_adapters/generation/'local_scan.so'
+    from .mail_integration import LIBRARY
+    return LIBRARY
+
+
 def mode(settings):
     journal=read(settings.state/'mail-integration-journal.json')
     current=state(settings)
@@ -65,7 +78,7 @@ def mode(settings):
         return 'draining' if journal.get('action')=='disable' and journal.get('phase') in ('prepared','draining') else 'starting'
     if current is None:return 'legacy'
     if current['phase']=='active':
-        if set(current.get('runtime',{}))!={'/opt/clamshield-mail/local_scan.so','/etc/exim4/exim4.conf.localmacros','/usr/sbin/exim4'}:
+        if set(current.get('runtime',{}))!={str(library_path(settings,current)),'/etc/exim4/exim4.conf.localmacros','/usr/sbin/exim4'}:
             raise EngineError('Mail integration runtime identity is incomplete')
         for name,expected in current['runtime'].items():
             if fingerprint(name)!=expected:raise EngineError('Native mail runtime changed; integration verification is required')

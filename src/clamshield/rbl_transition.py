@@ -20,7 +20,7 @@ import uuid
 from .atomic import sync_directory
 from .errors import AccessDenied,Conflict,EngineError
 from .mail_adapter import bounded,sha,trusted
-from .mail_runtime import fingerprint,mode
+from .mail_runtime import fingerprint,mode,library_path
 from .quarantine import rename_noreplace
 from .rbl_inventory import collect,inspect
 from .rbl_runtime import CONFIG,PLUGIN,SOURCE,RblRuntime,replays,require_capacity,uri_plans
@@ -326,7 +326,7 @@ class RblTransition:
         requests={plan.digest:plan.request for plan in replay.values()}
         content=render({**raw_native['dns_query_blocked'],**raw_owned['dns_query_blocked']},
                        revision=expected_revision,plugin=str(self.plugin),replay=list(requests.values()))
-        candidate=acl.candidate(rbl_zones=list(zones),rbl_revision=expected_revision)
+        candidate=acl.candidate(rbl_zones=list(zones),rbl_revision=expected_revision,library=library_path(self.settings))
         if len(content.encode())>65536 or len(candidate['content'].encode())>8*1024**2:
             raise EngineError('RBL candidate exceeds its activation limit')
         self.validate_policy(candidate['content'])
@@ -363,7 +363,7 @@ class RblTransition:
             if value and value['state']!='restored':self.consistent(value)
             else:
                 if actual[str(self.config)] or actual[str(self.plugin)]:raise Conflict('Existing RBL target files are preserved; ownership is unknown')
-                legacy=acl.candidate()['content']
+                legacy=acl.candidate(library=library_path(self.settings))['content']
                 if actual[str(self.policy)] is None or actual[str(self.policy)]['sha256']!=hashlib.sha256(legacy.encode()).hexdigest():
                     raise Conflict('Native policy differs from its owned derivation')
             plan,_cf,_policy,inventory=self.plan(expected_revision)
@@ -457,7 +457,7 @@ class RblTransition:
                 verify(inspect('owned',path=SpamAssassinControls(self.settings).active)['dns_query_blocked'])
                 for kind in ('native','owned'):
                     authorize();self.restart(value,kind,services[kind])
-                current=acl.candidate(rbl_zones=plan['zones'],rbl_revision=expected_revision)
+                current=acl.candidate(rbl_zones=plan['zones'],rbl_revision=expected_revision,library=library_path(self.settings))
                 if current['native_sha256']!=plan['stamp']['source'] or current['content']!=policy:
                     raise Conflict('Native configuration changed before RBL policy publication')
                 authorize();self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
@@ -490,7 +490,7 @@ class RblTransition:
             self.runtime.suspend();value.update(state='removing',action='restore',phase='prepared');self.save(value)
             try:
                 # Render current native input, preserving later native changes.
-                policy=acl.candidate()['content']
+                policy=acl.candidate(library=library_path(self.settings))['content']
                 authorize();baseline=value['baseline_policy'];self.put(value,self.policy,policy,baseline['mode'],baseline['gid'])
                 self.put(value,self.config,None,0o640,0);self.put(value,self.plugin,None,0o644,0)
                 for kind in ('native','owned'):

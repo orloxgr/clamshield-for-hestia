@@ -72,7 +72,7 @@ def clear_policy():
     POLICY.unlink()
 
 
-def candidate(*,rbl_zones=(),rbl_revision=None):
+def candidate(*,rbl_zones=(),rbl_revision=None,library=None):
     """Render without publishing, for transition preparation/runtime binding."""
     verify_selector();trusted(RUNTIME,directory=True)
     native=SOURCE if SOURCE.exists() or SOURCE.is_symlink() else BASE
@@ -85,15 +85,18 @@ def candidate(*,rbl_zones=(),rbl_revision=None):
     if source.count(include)!=1:raise EngineError('Generated native configuration has no unique owned hook')
     # Publish policy and the verified adapter binding in one atomic file. A
     # timed-out helper cannot leave delegated ACLs with no local_scan adapter.
-    content=render(source.replace(include,'local_scan_path = /opt/clamshield-mail/local_scan.so\n'),
+    library=Path('/opt/clamshield-mail/local_scan.so') if library is None else Path(library)
+    if not library.is_absolute() or library.resolve()!=library or not re.fullmatch(r'[A-Za-z0-9_./-]+',str(library)):
+        raise EngineError('Invalid native mail adapter binding')
+    content=render(source.replace(include,'local_scan_path = '+str(library)+'\n'),
                    rbl_zones=rbl_zones,rbl_revision=rbl_revision)
     if sha(native)!=before:raise Conflict('Native configuration changed during ACL preparation')
     return dict(content=content,native_path=native,native_sha256=before)
 
 
-def prepare(*,rbl_zones=(),rbl_revision=None,publish=None):
+def prepare(*,rbl_zones=(),rbl_revision=None,publish=None,library=None):
     if publish is not None and not callable(publish):raise EngineError('Invalid native ACL publisher')
-    rendered=candidate(rbl_zones=rbl_zones,rbl_revision=rbl_revision)
+    rendered=candidate(rbl_zones=rbl_zones,rbl_revision=rbl_revision,**({'library':library} if library is not None else {}))
     content,native,before=rendered['content'],rendered['native_path'],rendered['native_sha256']
     # Never expose an unparsed candidate to ordinary Exim processes.
     with tempfile.TemporaryDirectory(prefix='.policy-check-',dir=RUNTIME) as folder:

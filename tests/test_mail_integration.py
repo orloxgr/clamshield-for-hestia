@@ -45,7 +45,7 @@ class Controller(MailIntegration):
     def stop_native(self):pass
 
     def preflight(self):
-        base=self.settings.mail_adapters/'adapter-fixture';base.mkdir(parents=True,exist_ok=True)
+        base=self.settings.mail_adapters/('adapter-'+'a'*32);base.mkdir(parents=True,exist_ok=True)
         write(base/'local_scan.so','verified new adapter',0o644)
         self.selected=dict(generation=base.name,library_sha256=sha(base/'local_scan.so'),
                     source_sha256=hashlib.sha256(MailAdapter(self.settings).source.read_bytes()).hexdigest(),native={'version':self.version})
@@ -63,7 +63,7 @@ class Controller(MailIntegration):
     def guard(self):
         import clamshield.mail_integration as module
         from clamshield.mail_runtime import fingerprint
-        return dict(guarded=True,runtime={str(p):fingerprint(p) for p in (module.LIBRARY,module.MACRO,Path('/usr/sbin/exim4'))})
+        return dict(guarded=True,runtime={str(p):fingerprint(p) for p in (module.library_path(self.settings),module.MACRO,Path('/usr/sbin/exim4'))})
 
     def drain(self,**kwargs):
         if self.bad_drain:raise Conflict('Live handoff could not drain')
@@ -116,6 +116,39 @@ class NativeFallbackQueueTests(unittest.TestCase):
 
 
 class IntegrationTests(unittest.TestCase):
+    def test_committed_enable_from_older_code_rebases_without_stopping_native(self):
+        finish=self.controller.finish_active
+        self.controller.finish_active=Mock(side_effect=EngineError('Interrupted after enable commit'))
+        with self.assertRaises(EngineError):self.controller.enable()
+        self.assertTrue(self.controller.transaction()['committed'])
+        self.controller.finish_active=finish;self.controller.release='fixture-release-2'
+        with patch.object(self.controller,'stop_native') as stop:
+            self.assertEqual({'recovered':True,'completed':'enable'},self.controller.recover())
+        stop.assert_not_called();self.assertFalse(self.controller.journal.exists())
+        self.assertEqual('fixture-release-2',state(self.settings)['code_generation'])
+        self.assertTrue(state(self.settings)['immutable_adapter'])
+
+    def test_disable_journal_failure_after_detach_never_stops_native(self):
+        self.controller.enable();original=self.controller.phase
+        def phase(transaction,value):
+            if value=='detaching':raise OSError('Injected journal write failure')
+            return original(transaction,value)
+        with patch.object(self.controller,'stop_native',side_effect=AssertionError('Native stop forbidden')) as stop,patch.object(self.controller,'phase',side_effect=phase):
+            with self.assertRaises(OSError):self.controller.disable()
+        stop.assert_not_called();self.assertTrue(self.controller.transaction()['committed'])
+        self.assertFalse(self.controller.recover()['recovered'] is False)
+
+    def test_refresh_interruption_keeps_fixed_legacy_library_unchanged(self):
+        self.controller.enable();original=self.library.read_bytes();put=self.controller.put
+        def interrupt(transaction,path,*args):
+            result=put(transaction,path,*args)
+            if path==self.macro:raise KeyboardInterrupt
+            return result
+        with patch.object(self.controller,'put',side_effect=interrupt),patch.object(self.controller,'stop_native',side_effect=AssertionError('Native stop forbidden')) as stop:
+            with self.assertRaises(KeyboardInterrupt):self.controller.refresh()
+        stop.assert_not_called();self.assertEqual(original,self.library.read_bytes())
+        self.assertTrue(state(self.settings)['immutable_adapter']);self.assertTrue(self.controller.journal.exists())
+        self.assertEqual('refresh',self.controller.recover()['completed'])
     def test_installer_refresh_binds_only_to_the_pending_published_release(self):
         release=self.settings.state/'published-release';release.mkdir()
         lifecycle=Mock();lifecycle.read.return_value={'owner':'clamshield','schema':1}
@@ -141,8 +174,8 @@ class IntegrationTests(unittest.TestCase):
         success=subprocess.CompletedProcess([],0,b'',b'')
         with patch('clamshield.mail_integration.subprocess.run',side_effect=[success,success]) as run:
             controller.restart_native()
-        self.assertEqual(['/usr/local/hestia/bin/v-restart-service','exim4','yes'],run.call_args_list[0].args[0])
-        self.assertEqual(['/usr/bin/systemctl','is-active','--quiet','exim4'],run.call_args_list[1].args[0])
+        self.assertEqual(['/usr/bin/systemctl','reload','exim4.service'],run.call_args_list[0].args[0])
+        self.assertEqual(['/usr/bin/systemctl','is-active','--quiet','exim4.service'],run.call_args_list[1].args[0])
         for replies in ([subprocess.CompletedProcess([],1,b'',b'')],[success,subprocess.CompletedProcess([],1,b'',b'')]):
             with patch('clamshield.mail_integration.subprocess.run',side_effect=replies):
                 with self.assertRaises(EngineError):controller.restart_native()
@@ -179,7 +212,7 @@ class IntegrationTests(unittest.TestCase):
                  patch('clamshield.mail_integration.DEFAULT',self.default),patch('clamshield.native_acl_runtime.DEFAULT',self.default),
                  patch('clamshield.mail_integration.fingerprint',side_effect=fixture_fingerprint),
                  patch('clamshield.mail_runtime.fingerprint',side_effect=fixture_fingerprint),
-                 patch('clamshield.mail_integration.GUARD',self.guard),
+                 patch('clamshield.mail_integration.GUARD',self.guard),patch('clamshield.mail_integration.HOOK_RUNTIME',root/'hook-runtime'),
                  patch('clamshield.mail_integration.MACRO_TEXT','# Managed by clamshield\nlocal_scan_path = '+str(self.library)+'\n')]
         for value in patches:value.start();self.addCleanup(value.stop)
         self.controller=Controller(self.settings,self.store,Mock())
@@ -197,7 +230,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual('disabled',state(self.settings)['phase'])
         self.assertFalse(self.macro.exists());self.assertFalse(self.guard.exists())
         self.assertFalse(self.default.exists())
-        self.assertEqual(b'verified new adapter',self.library.read_bytes())
+        self.assertEqual(b'old adapter',self.library.read_bytes())
         self.assertTrue(all(not v['active'] and not v['enabled'] for v in self.controller.units.values()))
         self.assertTrue(self.controller.disable()['unchanged'])
 
@@ -223,7 +256,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertTrue(self.guard.exists(),'systemd must still know the owned RuntimeDirectory')
             self.assertTrue(self.macro.exists(),'native routing state must remain until all service children stop');calls.append('stop')
         self.controller.stop_native=stop
-        self.controller.disable();self.assertEqual(['stop'],calls)
+        self.controller.disable();self.assertEqual([],calls)
         self.assertFalse(self.guard.exists())
 
     def test_queued_native_subject_tag_blocks_disable_before_commit_or_service_changes(self):
@@ -238,7 +271,7 @@ class IntegrationTests(unittest.TestCase):
         self.controller.enable();before=self.controller.restarts
         with patch.object(self.controller,'ensure_fallback_drained',side_effect=[None,None,Conflict('late native acceptance')]),patch.object(self.controller,'stop_native') as stop:
             with self.assertRaisesRegex(Conflict,'late native acceptance'):self.controller.disable()
-        stop.assert_called_once();self.assertEqual(before+1,self.controller.restarts)
+        stop.assert_not_called();self.assertEqual(before,self.controller.restarts)
         self.assertTrue(self.controller.transaction()['committed'])
         self.assertTrue(self.macro.exists());self.assertTrue(self.default.exists());self.assertTrue(self.guard.exists())
         self.assertEqual({'recovered':True,'completed':'disable'},self.controller.recover())
@@ -503,7 +536,7 @@ class IntegrationTests(unittest.TestCase):
         with patch.object(self.controller,'stop_native') as stop,patch.object(self.controller,'system',side_effect=original) as system:
             with self.assertRaisesRegex(EngineError,'Scanner readiness'):self.controller.refresh()
         stop.assert_not_called()
-        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
+        self.assertNotIn(unittest.mock.call('stop','exim4.service'),system.call_args_list)
         self.assertTrue(self.controller.transaction()['review_required'])
         self.assertEqual('EngineError',self.controller.transaction()['failure']['type'])
         self.assertNotIn('Scanner readiness',json.dumps(self.controller.transaction()['failure']))
@@ -514,18 +547,18 @@ class IntegrationTests(unittest.TestCase):
         self.controller.bad_ready=False
         self.assertEqual('refresh',self.controller.recover()['completed'])
 
-    def test_stop_failure_and_partial_publication_also_restore_native_listener(self):
-        self.controller.enable()
-        original=self.controller.system
-        with patch.object(self.controller,'stop_native',side_effect=EngineError('Native stop failed')), \
-             patch.object(self.controller,'system',side_effect=original) as system:
-            with self.assertRaisesRegex(EngineError,'Native stop failed'):self.controller.refresh()
-        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
+    def test_refresh_never_stops_native_and_partial_publication_keeps_old_adapter(self):
+        self.controller.enable();before=self.library.read_bytes()
+        with patch.object(self.controller,'stop_native',side_effect=AssertionError('No native stop')) as stop:
+            self.controller.refresh();stop.assert_not_called()
+        original=self.controller.put
+        def fail(transaction,path,*args):
+            if path==self.macro:raise OSError('Publication failed')
+            return original(transaction,path,*args)
+        with patch.object(self.controller,'put',side_effect=fail),patch.object(self.controller,'stop_native') as stop:
+            with self.assertRaisesRegex(OSError,'Publication failed'):self.controller.refresh()
+        stop.assert_not_called();self.assertEqual(before,self.library.read_bytes())
         self.assertTrue(self.controller.journal.exists())
-        with patch.object(self.controller,'put',side_effect=OSError('Publication failed')), \
-             patch.object(self.controller,'system',side_effect=original) as system:
-            with self.assertRaisesRegex(OSError,'Publication failed'):self.controller.recover()
-        self.assertIn(unittest.mock.call('start','exim4.service'),system.call_args_list)
 
     def test_repeated_intents_are_bounded_and_legacy_duplicates_remain_recoverable(self):
         self.controller.enable();transaction=self.controller.begin('refresh')
@@ -568,7 +601,8 @@ class IntegrationTests(unittest.TestCase):
 
     def test_same_byte_file_replacement_requires_runtime_reverification(self):
         self.controller.enable()
-        write(self.library,self.library.read_bytes(),0o644)
+        active=self.controller.runtime_files()[0]
+        write(active,active.read_bytes(),0o644)
         self.assertIn('runtime-identity',self.controller.refresh_reasons(state(self.settings)))
         self.assertTrue(self.controller.reconcile()['refreshed'])
         self.assertFalse(self.controller.reconcile()['refreshed'])

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.15.5
+
+- Keep unmodified Deliver messages in their original native Exim envelope after
+  scanning. Clean SMTP no longer requires private custody or reinjection.
+- Publish immutable adapter generations and reload Exim without stopping its
+  listener or SMTP children. Disable/removal no longer have a native-stop window.
+- Remove the independent 30-second native submission cap. Continue committed,
+  known-unsubmitted deliveries during capture refresh/recovery and retain their
+  original identity, bytes and exactly-once handoff checks.
+- Retain transient pre-submission failures for retry, and revalidate legacy
+  failures proven never submitted. Uncertain/submitted attempts are never resent.
+- Validate pending legacy mail transitions before installation, then recover with the
+  published controller and immutable ABI paths; retain strict native-data checks.
+
 ## 1.15.4
 
 - Recover committed mail refreshes left by 1.15.2/1.15.3 during the normal root
