@@ -218,8 +218,11 @@ If coverage is incomplete, show that fact even when the selected policy delivers
 Place all RBL/URIBL/DNSWL controls and access observations in `Settings -> RBLs`.
 Use one accordion per list, shared provider credentials, visible switches and priority,
 public/key mode, official registration/terms links, Test access and Save feedback.
-Keep requested/enabled state separate from applied runtime and access-test state.
-Show timestamps; unknown is not available. Mask secrets and redact keyed query names.
+Keep saved/enabled state separate from provider access-test results. Provider
+diagnostics describe the actual replies, not a local approval of configured RBLs.
+Updates and service restarts retain applied choices without runtime attestation,
+PID/file-hash comparisons, synthetic probes or a review/reverification gate.
+Show access-test timestamps. Mask secrets and redact keyed query names.
 
 Default/preset and migration choices need explicit review. Do not reset current
 selections during an upgrade. Configure public endpoints without fabricated credentials

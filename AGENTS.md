@@ -218,3 +218,24 @@ when the user says that the conversation is discussion only.
   from Notifications to them instead of moving or duplicating the controls.
 - Do not silently prune historical warnings as a substitute for the user's Clear
   action. Fix the source of unwanted notifications instead.
+
+
+## Use selected RBLs without local runtime approval — 2026-12-14
+
+The user's explicit decision removes the global ClamShield RBL attestation gate.
+Enabled/applied RBLs remain usable across daemon restarts, policy regeneration
+and ordinary updates. Do not suspend them into review, require a saved PID/file
+hash/canary receipt, queue re-attestation or ask the user to reapprove an unchanged
+selection. This supersedes older requirements for local runtime attestation.
+Previously applied schema-1 review records retain their exact choices, keys,
+scores, priority and decision recipes; normal update discards the obsolete proof
+without applying a newer draft, retesting provider access or resetting choices.
+
+Evaluate real provider answers, including exact error-code decoding, zero points
+on errors and progression to the next provider. Preserve first-match request
+suppression, one contribution per group and independent content/malware scans.
+Per-message sender identity and score accounting remain tied to the actual
+message; they are not a global permission to run configured RBLs. Provider tests
+remain diagnostics/on an explicit Save, never an update/restart approval gate.
+Do not delete historical notices as a substitute for the user's Clear action.
+Publish the fix on main for user installation; no live deployment is authorized.

@@ -1,7 +1,7 @@
 """Root-installer handover of owned RBL producer bytes, never of a saved draft.
 
 The installation gate must remain held through the later mail refresh. Its native
-startup regenerates the policy; maintenance re-attests after installation ends.
+startup regenerates the policy; saved RBL selections remain in use throughout.
 No failed/uncertain service action is automatically replayed by another install.
 """
 import hashlib
@@ -66,8 +66,8 @@ class RblUpgrade:
             if prior is None or prior['state'] not in ('active','review') or not {'replay','native_policy','uri'}<=set(prior):
                 raise Conflict('A complete previously applied RBL recipe is required for code handover')
             # The current targets must be the exact bytes authorized by the last
-            # completed ownership transaction. The old runtime may already be
-            # unverified after a service restart; it must never become clean here.
+            # completed ownership transaction. Service restarts do not revoke
+            # the administrator's saved RBL choices.
             if any(value['expected'][str(path)] is None for path in (controller.config,controller.plugin)):
                 raise Conflict('Applied RBL producer/configuration is missing')
             source=self.producer();producer=hashlib.sha256(source).hexdigest()
@@ -92,7 +92,7 @@ class RblUpgrade:
             with controller.store.locked() as directory:
                 if controller.runtime._read(directory)!=prior or controller.store._read(directory)!=draft:
                     raise Conflict('RBL selection changed during code handover preparation')
-            controller.consistent(value);controller.runtime.suspend()
+            controller.consistent(value)
             value.pop('token',None)
             if changed:
                 value.update(state='applying',action='upgrade',phase='prepared');controller.save(value)
@@ -107,7 +107,5 @@ class RblUpgrade:
                     value.update(state='active',phase='complete');controller.save(value)
                 except Exception as exc:controller.failed(value,exc);raise
             else:controller.save(value)
-            from .rbl_verification import RblVerification
-            verification=RblVerification(self.settings);verification.controller=controller
-            verification.request()
-            return dict(changed=changed,retained=True,revision=prior['revision'],verification_required=True)
+            controller.runtime.retain()
+            return dict(changed=changed,retained=True,revision=prior['revision'])

@@ -53,10 +53,10 @@
    const catalog=state.catalog.filter(info=>info.provider===provider);if(!catalog.length)continue;
    const active=catalog.filter(info=>state.applied_policy?.lists[info.id]?.enabled).length;
    const requested=catalog.filter(info=>draft.policy.lists[info.id].enabled).length;
-   const label=state.runtime?.verified?(active?'Enabled':'Disabled'):(requested?'Not applied':'Disabled');
+   const label=state.runtime?.applied?(active?'Enabled':'Disabled'):(requested?'Not applied':'Disabled');
    const details=disclosure(names[provider]+' · '+label);details.dataset.provider=provider;details.open=opened.has(provider);
    const info=catalog[0];paragraph(details,info.requirements);
-   if(!state.runtime?.verified)for(const issue of state.installation?.issues?.[provider]||[]){details.open=true;paragraph(details,issue==='key'?'Enter your provider key to use the installed checks.':'Some installed categories have no usable score. Open Scores below and enter the missing values before enabling the list.');}
+   if(!state.runtime?.applied)for(const issue of state.installation?.issues?.[provider]||[]){details.open=true;paragraph(details,issue==='key'?'Enter your provider key to use the installed checks.':'Some installed categories have no usable score. Open Scores below and enter the missing values before enabling the list.');}
    const links=node('p');link(links,info.keyed?'Get a key':'Provider information',info.register||info.guidance);link(links,'Terms',info.terms);details.append(links);
    if(info.keyed){const line=node('p'),key=node('input',undefined,{type:'password',className:'form-control',autocomplete:'new-password',maxLength:63,placeholder:draft.credentials[provider]?.configured?'Key saved — leave blank to keep':'Provider key'});key.dataset.key=provider;field(line,'Key',key);details.append(line);
     const clear=node('input',undefined,{type:'checkbox'});clear.dataset.clearKey=provider;field(details,'Remove saved key',clear);}
@@ -87,9 +87,8 @@
   if(!state.draft){await request('rbl-draft-create');state=await request('rbl-status');}
   loaded=true;render();const task=state.transition?.latest;
   message(!state.draft?'Provider settings could not be read. Refresh or run the normal installer.':state.transition?.pending?'Settings are being applied…':task?.action==='rbl-configure'&&task.status==='failed'?'Settings saved, but not applied: '+(task.error||'Check provider settings.'):
-   state.runtime?.state==='review'?'Running RBL checks need attention. Saved settings are not confirmed active. Email delivery continues when a check is unavailable.':
-   state.runtime?.verified&&state.runtime.revision===state.draft?.revision?'Settings are applied.':
-   state.installation?.state==='attention'&&!state.runtime?.verified?'Some RBL settings could not be applied during installation. Complete the provider settings below and save. Existing mail handling remains in place.':'');
+   state.runtime?.applied&&state.runtime.revision===state.draft?.revision?'Settings are applied.':
+   state.installation?.state==='attention'&&!state.runtime?.applied?'Some RBL settings could not be applied during installation. Complete the provider settings below and save. Existing mail handling remains in place.':'');
  }
  async function follow(taskId){
   const deadline=Date.now()+90000;

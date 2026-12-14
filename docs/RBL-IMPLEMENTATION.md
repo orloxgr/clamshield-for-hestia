@@ -1253,3 +1253,39 @@ the existing selected quarantine policy and was not delivered to the mailbox.
 Existing frozen queue entries, native configuration, selections and the single
 native clamd were preserved. No live server was changed. Earlier missing failure
 causes are not reconstructed or relabeled.
+
+## 1.15.6: selected RBLs do not need local runtime approval — 2026-12-14
+
+This explicitly supersedes the earlier runtime-attestation design. Configured,
+applied RBLs remain usable across service restarts and ordinary updates. There is
+no per-message comparison against old daemon identities, configuration hashes or
+release paths, no synthetic runtime probe, no suspension into runtime review and
+no background or manual re-attestation operation. Provider reply decoding and
+per-message score accounting remain independent of this removed global gate.
+
+The saved selection format retains the applied provider choices, credentials,
+priority, category scores and decision recipes. Reading an old schema-1 review
+record discards its obsolete local proof; the ordinary installer persists the
+new format without applying a newer draft or retesting unchanged credentials.
+Access tests on an explicit Save remain provider diagnostics. Historical notices
+are not deleted. An already queued obsolete reverify job only reports the saved
+selection after the existing administrator authorization check.
+
+Guarded-lab evidence: 1,673 source tests passed before the final targeted changes;
+61 final runtime/transition/upgrade/setup and 21 control tests passed separately,
+with no installed filesystem/service escape. Controlled DNS packets prove that
+old review state still permits a positive SpamRATS result, first-match suppresses
+the second IP provider and a provider error advances to its one contribution.
+Saved keys, newer unapplied drafts, actual error-code semantics and source-path
+changes are covered by those fixtures.
+
+Installed acceptance began with 1.15.5, a schema-1 runtime review record, a stale
+policy proof and a failed verification request. Normal 1.15.6 installation and a
+repeat installation passed. Six incoming/authenticated SMTP messages across
+installation, restarts of both SpamAssassin services and repeat installation each
+produced a complete decision and exactly one IMAP delivery. Exim's running PID,
+native configuration, original queue and the single native ClamAV were preserved.
+The installed continuity baseline had no enabled provider lists; real first-match
+and credential behavior above was tested in the controlled DNS source fixtures.
+These are not live-provider access or inbox-placement claims. No live change was
+performed. Public CI evidence is recorded separately in the development workspace.

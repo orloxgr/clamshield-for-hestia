@@ -73,7 +73,7 @@ class RblInstall:
             if interrupted:return dict(worked=True,state='attention')
         state='complete'
         try:
-            if not controller.runtime.status().get('verified'):
+            if not controller.runtime.status().get('applied'):
                 if self.store.read() is None:self.import_installed()
                 from .rbl_setup import apply
                 apply(self.settings,self.store.read()['revision'],**({'source':self.source} if self.source is not None else {}))

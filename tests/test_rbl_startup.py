@@ -18,8 +18,7 @@ class StartupTests(unittest.TestCase):
 
     def active(self):
         self.apply(self.prepare());runtime=FixtureRuntime(self.settings)
-        with patch('clamshield.rbl_runtime.inspect',return_value={'dns_query_blocked':{}}),patch('clamshield.rbl_runtime.verify'):
-            runtime.activate(expected_revision=self.saved['revision'],zones=['psbl.surriel.com'])
+        runtime.activate(expected_revision=self.saved['revision'],zones=['psbl.surriel.com'])
         self.controller.runtime=runtime;return runtime
 
     def test_native_regeneration_keeps_applied_recipe_not_newer_draft_or_review(self):
@@ -30,11 +29,11 @@ class StartupTests(unittest.TestCase):
         with self.startup().guarded() as startup:
             self.assertEqual({'rbl_zones':['psbl.surriel.com'],'rbl_revision':self.saved['revision']},startup.options)
             startup.publish('regenerated applied native policy',0o640,0)
-            self.assertTrue(startup.result()['rbl_verification_required'])
+            self.assertNotIn('rbl_verification_required',startup.result())
         self.assertEqual(before,(self.state/'rbl-settings.json').read_bytes())
         self.assertEqual(draft,self.store.read());self.assertNotIn('token',self.controller.read())
         self.controller.consistent(self.controller.read())
-        with self.store.locked() as directory:self.assertEqual('review',runtime._read(directory)['state'])
+        with self.store.locked() as directory:self.assertEqual('active',runtime._read(directory)['state'])
 
     def test_cleared_runtime_policy_is_recreated_and_remains_restorable(self):
         runtime=self.active();self.policy.unlink()
@@ -71,7 +70,7 @@ class StartupTests(unittest.TestCase):
         with self.startup().guarded() as startup:
             self.assertEqual({'rbl_zones':[],'rbl_revision':None},startup.options)
             startup.publish('native policy without new RBL setup',0o644,0)
-            self.assertFalse(startup.result()['rbl_verification_required'])
+            self.assertNotIn('rbl_verification_required',startup.result())
         self.assertNotIn('token',self.controller.read());self.assertFalse(self.controller.config.exists())
         self.controller.consistent(self.controller.read())
 

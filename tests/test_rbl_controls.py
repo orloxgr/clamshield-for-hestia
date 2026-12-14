@@ -34,11 +34,18 @@ class ControlTests(unittest.TestCase):
         self.assertTrue(status['activation_available']);self.assertEqual(11,len(status['catalog']))
         self.assertIsNone(RblSettings(self.settings).read())
 
-    def test_unverified_applied_selection_is_retained_and_not_reported_as_legacy(self):
-        saved=self.initialize();applied=dict(state='review',revision=saved['revision'],applied_at=1,record=dict(policy=policy('psbl')))
-        with patch('clamshield.rbl_controls.RblRuntime._read',return_value=applied), \
-                patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=None):status=self.request('rbl-status')
-        self.assertEqual('review',status['runtime']['state']);self.assertFalse(status['runtime']['verified'])
+    def test_old_runtime_review_is_a_saved_selection_without_an_approval_gate(self):
+        from clamshield.rbl_runtime import RblRuntime
+        saved=self.initialize();runtime=RblRuntime(self.settings)
+        runtime.activate(expected_revision=saved['revision'],zones=[])
+        private=RblSettings(self.settings)
+        with private.locked() as directory:
+            applied=private._read_json(directory,'rbl-applied.json')
+            applied.update(schema=1,state='review',proof={'obsolete':'stale-service-observations'})
+            private._write_json(directory,'rbl-applied.json',applied)
+        with patch('clamshield.rbl_controls.SpamAssassinControls.configured',return_value=None):status=self.request('rbl-status')
+        self.assertEqual('active',status['runtime']['state']);self.assertTrue(status['runtime']['applied'])
+        self.assertNotIn('verification',status['transition'])
         self.assertTrue(status['applied_policy']['lists']['psbl']['enabled'])
 
     def test_draft_creation_uses_installed_weights_and_never_enables_upgrade_defaults(self):
@@ -192,11 +199,11 @@ class ControlTests(unittest.TestCase):
     def test_worker_apply_binds_saved_identity_reauthorizes_and_returns_only_public_status(self):
         controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
         with patch('clamshield.rbl_controls.RblTransition') as factory:
-            factory.return_value.apply.return_value=dict(state='active',verified=True,revision='a'*64,private_key='fixture-secret')
+            factory.return_value.apply.return_value=dict(state='active',applied=True,revision='a'*64,private_key='fixture-secret')
             result=controls.run_transition(context,'rbl-apply',dict(revision='a'*64,review_token='e'*32))
             options=factory.return_value.apply.call_args.kwargs
             self.assertEqual(dict(actor='admin',identity='admin-generation'),options['reviewer'])
-            self.assertTrue(result['verified']);self.assertNotIn('private_key',result)
+            self.assertTrue(result['applied']);self.assertNotIn('private_key',result)
             self.ids['admin']='replacement'
             with self.assertRaises(AccessDenied):options['authorize']()
             factory.reset_mock()
@@ -210,35 +217,20 @@ class ControlTests(unittest.TestCase):
         self.ids['admin']='replacement'
         self.assertIsNone(self.request('rbl-transition-status')['latest'])
 
-    def test_existing_runtime_retry_uses_its_old_revision_without_applying_newer_draft(self):
-        saved=self.initialize();before=(self.settings.state/'rbl-settings.json').read_bytes()
-        verification=dict(state='review',revision='a'*64,token='e'*32)
-        with patch('clamshield.rbl_verification.RblVerification.status',return_value=verification):
-            for token in (None,'f'*32,[],{'token':'e'*32}):
-                with self.assertRaises(Conflict):self.request('rbl-reverify',revision='a'*64,review_token=token)
-            with self.assertRaises(Conflict):self.request('rbl-reverify',revision=saved['revision'],review_token='e'*32)
-            result=self.app().dispatch(dict(actor='admin',owner='alice',action='rbl-reverify',revision='a'*64,review_token='e'*32))
-        with self.store.connection() as db:task=dict(db.execute('SELECT * FROM maintenance WHERE id=?',(result['task_id'],)).fetchone())
-        self.assertEqual(('admin','admin-generation'),(task['owner'],task['identity']))
-        self.assertEqual({'revision':'a'*64,'review_token':'e'*32},json.loads(task['payload']))
+    def test_obsolete_runtime_retry_cannot_queue_or_change_selections(self):
+        self.initialize();before=(self.settings.state/'rbl-settings.json').read_bytes()
+        with self.assertRaisesRegex(ClamShieldError,'do not require runtime verification'):
+            self.request('rbl-reverify',revision='a'*64,review_token='e'*32)
         self.assertEqual(before,(self.settings.state/'rbl-settings.json').read_bytes())
-        with self.assertRaises(ClamShieldError):self.request('rbl-restore')
+        with self.store.connection() as db:self.assertEqual(0,db.execute('SELECT COUNT(*) FROM maintenance').fetchone()[0])
 
-    def test_runtime_retry_worker_keeps_authorization_checks_and_reports_stopped_failure(self):
+    def test_already_queued_obsolete_retry_only_reports_selection_and_keeps_authorization(self):
         controls=RblControls(self.settings,self.store,self.native);context=self.native.authorize('admin')
-        payload=dict(revision='a'*64,review_token='e'*32)
-        with patch('clamshield.rbl_verification.RblVerification.retry',return_value=dict(verified=True,state='complete')) as retry:
-            self.assertTrue(controls.run_transition(context,'rbl-reverify',payload)['verified'])
-            options=retry.call_args.kwargs
-            self.assertEqual(('a'*64,'e'*32),(options['revision'],options['token']))
-            self.ids['admin']='replacement'
-            with self.assertRaises(AccessDenied):options['authorize']()
-            retry.reset_mock()
-            with self.assertRaises(AccessDenied):controls.run_transition(context,'rbl-reverify',payload)
-            retry.assert_not_called()
-        with patch('clamshield.rbl_verification.RblVerification.retry',return_value=dict(verified=False,message='Runtime verification stopped')):
-            with self.assertRaisesRegex(ClamShieldError,'Runtime verification stopped'):
-                controls.run_transition(self.native.authorize('admin'),'rbl-reverify',payload)
+        with patch.object(controls.runtime,'status',return_value=dict(applied=True,state='active')) as status:
+            self.assertTrue(controls.run_transition(context,'rbl-reverify',{})['applied'])
+            self.ids['admin']='replacement';status.reset_mock()
+            with self.assertRaises(AccessDenied):controls.run_transition(context,'rbl-reverify',{})
+            status.assert_not_called()
 
 
 if __name__=='__main__':unittest.main()

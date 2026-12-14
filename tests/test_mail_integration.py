@@ -191,8 +191,6 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(any('stop' in call.args[0] or 'restart' in call.args[0] for call in run.call_args_list))
 
     def setUp(self):
-        verification=patch('clamshield.rbl_verification.RblVerification')
-        verification.start().return_value.once.return_value=None;self.addCleanup(verification.stop)
         # These legacy controller fixtures do not own an applied RBL profile.
         # Never discover a host's installed SA delegation files through the
         # new optional transition dependency and try to restore them.

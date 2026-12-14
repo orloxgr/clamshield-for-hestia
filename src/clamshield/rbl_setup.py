@@ -20,5 +20,5 @@ def apply(settings,revision,*,authorize=lambda:None,reviewer=None,source=None):
     prepared=controller.prepare(expected_revision=revision,reviewer=reviewer)
     authorize()
     result=controller.apply(expected_revision=revision,review_token=prepared['review_token'],reviewer=reviewer,authorize=authorize)
-    if not result.get('verified'):raise Conflict('RBL settings were saved, but running checks could not be verified')
-    return {key:result[key] for key in ('state','verified','revision','applied_at','unchanged') if key in result}
+    if not result.get('applied'):raise Conflict('RBL settings were saved, but the configuration could not be applied')
+    return {key:result[key] for key in ('state','applied','revision','applied_at','unchanged') if key in result}

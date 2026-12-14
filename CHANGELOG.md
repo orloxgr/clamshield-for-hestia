@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.15.6
+
+- Keep configured RBLs in use across updates and service restarts. Remove local
+  runtime attestation, its review/retry gate, per-message PID/configuration proof
+  comparisons and synthetic runtime probes. Existing applied selections, keys,
+  scores and priority survive the ordinary update without another Save.
+- Preserve provider response validation, sequential first-match queries and
+  per-message score accounting. Provider failures add no points and do not stop
+  native delivery. Old runtime review records are read as saved selections;
+  obsolete failed verification records no longer affect operation.
+
 ## 1.15.5
 
 - Keep unmodified Deliver messages in their original native Exim envelope after

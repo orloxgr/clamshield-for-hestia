@@ -834,7 +834,6 @@ class MailIntegration:
                               not state(self.settings).get('acl_default_sha256'))
                     if previous and rbl is not None:raise Conflict('Applied RBL setup requires the native selector')
                     policy=None if previous else (native_acl_runtime.prepare(**rbl.options,publish=rbl.publish,library=library_path(self.settings)) if rbl is not None else native_acl_runtime.prepare(library=library_path(self.settings)))
-                    if rbl is not None:rbl.request_verification()
                     write(HOOK_INCLUDE,'local_scan_path = '+str(library_path(self.settings))+'\n',0o644)
                     return {'hook_enabled':True,'native_fallback':False,'native_acl':policy,**(rbl.result() if rbl is not None else {})}
                 except (OSError,ValueError,KeyError,TypeError,subprocess.SubprocessError,ClamShieldError):

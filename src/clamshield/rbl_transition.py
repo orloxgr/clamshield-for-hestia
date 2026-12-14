@@ -2,7 +2,7 @@
 
 Internal controller only. Public authorization, provider-access gates and normal
 mail/update/removal wiring must invoke it through the root application. Preparing
-a review never applies settings. Runtime proof is separate from file ownership.
+a review never applies settings. Saved choices are separate from file ownership.
 """
 from contextlib import contextmanager
 import fcntl
@@ -308,7 +308,7 @@ class RblTransition:
             prior=self.runtime._read(directory);record=self.store._read(directory)
         previous_uri=None
         if prior and prior['state']!='restored':
-            if prior['state']!='active' or not self.runtime.status().get('verified') or 'uri' not in prior:
+            if 'uri' not in prior:
                 raise Conflict('Restore the prior RBL runtime before reviewing changed URI source rules')
             previous_uri=uri_plans(prior['uri'])
         stamp=self.source_stamp()
@@ -440,12 +440,12 @@ class RblTransition:
             authorize()
             if value['state']=='active':
                 current=self.runtime.status()
-                if current.get('verified') and current.get('revision')==expected_revision:
+                if current.get('applied') and current.get('revision')==expected_revision:
                     value['phase']='complete';value.pop('token',None);self.save(value)
                     return dict(current,unchanged=True)
             services=self.services()
             if not all(row['active'] for row in services.values()):raise Conflict('Both scanners must be active before applying RBL setup')
-            value.update(state='applying',action='apply',phase='prepared');self.save(value);self.runtime.suspend()
+            value.update(state='applying',action='apply',phase='prepared');self.save(value)
             try:
                 group=pwd.getpwnam('debian-spamd').pw_gid
                 source=self.source.read_bytes()
@@ -461,7 +461,7 @@ class RblTransition:
                 if current['native_sha256']!=plan['stamp']['source'] or current['content']!=policy:
                     raise Conflict('Native configuration changed before RBL policy publication')
                 authorize();self.phase(value,'write-policy');self.put(value,self.policy,policy,0o640,pwd.getpwnam('Debian-exim').pw_gid)
-                authorize();self.reload_exim(value,services['exim']);self.phase(value,'verifying')
+                authorize();self.reload_exim(value,services['exim'])
                 applied=self.runtime.activate(expected_revision=expected_revision,zones=plan['zones'],replay=plan.get('replay'),
                     native_policy=plan.get('native_policy'),uri=plan.get('uri'),authorize=authorize)
                 value.update(state='active',phase='complete');value.pop('token',None);self.save(value)
@@ -487,7 +487,7 @@ class RblTransition:
                 return dict(restored=True,unchanged=True)
             services=self.services()
             if not all(row['active'] for row in services.values()):raise Conflict('Inspect stopped scanner services before restoring RBL configuration')
-            self.runtime.suspend();value.update(state='removing',action='restore',phase='prepared');self.save(value)
+            value.update(state='removing',action='restore',phase='prepared');self.save(value)
             try:
                 # Render current native input, preserving later native changes.
                 policy=acl.candidate(library=library_path(self.settings))['content']

@@ -108,7 +108,7 @@ class RblDetachTests(unittest.TestCase):
     def test_native_startup_passes_the_applied_recipe_through_the_controlled_publisher(self):
         self.controller.enable();runtime=self.settings.state/'native-runtime';runtime.mkdir()
         rbl=Mock();rbl.options=dict(rbl_zones=['psbl.surriel.com'],rbl_revision='a'*64)
-        rbl.result.return_value=dict(rbl_revision='a'*64,rbl_verification_required=True)
+        rbl.result.return_value=dict(rbl_revision='a'*64)
         with patch('clamshield.mail_integration.HOOK_RUNTIME',runtime), \
                 patch('clamshield.mail_integration.HOOK_INCLUDE',runtime/'hook.conf'), \
                 patch.object(self.controller,'guard',return_value={'guarded':True}) as guard, \
@@ -118,9 +118,9 @@ class RblDetachTests(unittest.TestCase):
             startup.return_value.guarded.return_value=nullcontext(rbl)
             result=self.controller.startup()
         prepare.assert_called_once_with(**rbl.options,publish=rbl.publish,library=self.controller.runtime_files()[0]);clear.assert_not_called();rbl.clear.assert_not_called()
-        rbl.request_verification.assert_called_once()
+        rbl.request_verification.assert_not_called()
         guard.assert_called_once_with(check_configuration=False,startup=True)
-        self.assertTrue(result['hook_enabled']);self.assertTrue(result['rbl_verification_required'])
+        self.assertTrue(result['hook_enabled']);self.assertNotIn('rbl_verification_required',result)
         self.assertTrue((runtime/'hook.conf').exists())
 
     def test_failed_native_startup_clears_via_rbl_ownership_without_generic_deletion(self):
@@ -138,8 +138,9 @@ class RblDetachTests(unittest.TestCase):
         prepare.assert_called_once_with(**rbl.options,publish=rbl.publish,library=self.controller.runtime_files()[0])
         self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private failure',str(result))
 
-    def test_verification_queue_failure_cannot_publish_the_native_hook(self):
+    def test_obsolete_verification_failure_cannot_disable_the_native_hook(self):
         self.controller.enable();runtime=self.settings.state/'native-runtime';runtime.mkdir();rbl=Mock();rbl.options={}
+        rbl.result.return_value={}
         rbl.request_verification.side_effect=EngineError('private request failure')
         with patch('clamshield.mail_integration.HOOK_RUNTIME',runtime), \
                 patch('clamshield.mail_integration.HOOK_INCLUDE',runtime/'hook.conf'), \
@@ -149,8 +150,9 @@ class RblDetachTests(unittest.TestCase):
                 patch('clamshield.native_acl_runtime.prepare',return_value={}):
             startup.return_value.guarded.return_value=nullcontext(rbl)
             result=self.controller.startup()
-        self.assertFalse(result['hook_enabled']);rbl.clear.assert_called_once();clear.assert_not_called()
-        self.assertFalse((runtime/'hook.conf').exists());self.assertNotIn('private request failure',str(result))
+        self.assertTrue(result['hook_enabled']);rbl.clear.assert_not_called();clear.assert_not_called()
+        rbl.request_verification.assert_not_called()
+        self.assertTrue((runtime/'hook.conf').exists());self.assertNotIn('private request failure',str(result))
 
 
 if __name__=='__main__':unittest.main()

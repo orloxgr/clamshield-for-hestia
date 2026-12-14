@@ -6,7 +6,7 @@ function fixture(options={}){
  const dom=new JSDOM('<section id="cs-rbls" data-token="csrf" data-owner="tenant"><form id="cs-rbl-form"><button type="submit" id="cs-rbl-save">Save changes</button><button type="button" id="cs-rbl-refresh">Refresh</button><span id="cs-rbl-status"></span><div id="cs-rbl-providers"></div></form></section><section id="cs-rbl-review-page"><button id="cs-rbl-review-refresh">Refresh</button><p id="cs-rbl-review-status"></p><div id="cs-rbl-review-results"></div></section>',{url:'https://panel.test/plugins/clamshield/',runScripts:'outside-only'});
  const w=dom.window,requests=[],catalog=[['psbl','psbl','PSBL','ip-blocklist'],['spamrats-spam','spamrats','SpamRATS Spam','ip-blocklist'],['spamhaus-dbl','spamhaus','Spamhaus DBL','domain-blocklist']].map(([id,provider,label,group])=>({id,provider,label,group,keyed:provider!=='psbl',categories:['spam'],requirements:'Connection requirements',purpose:'Reputation',risk:'Moderate',risk_basis:'Reputation signal',guidance:'https://example.test/help',register:'https://example.test/key'}));
  const policy={lists:Object.fromEntries(catalog.map(row=>[row.id,{enabled:row.id==='psbl',scores:{spam:2}}])),order:{'ip-blocklist':['psbl','spamrats-spam'],'domain-blocklist':['spamhaus-dbl']}};
- const state={catalog,draft:{revision:'a'.repeat(64),policy,credentials:{spamrats:{configured:true},spamhaus:{configured:false}}},runtime:{state:'active',verified:true,revision:'a'.repeat(64)},applied_policy:policy,access:{},dns:{available:true,servers:['127.0.0.53']},transition:{pending:false,latest:null}};
+ const state={catalog,draft:{revision:'a'.repeat(64),policy,credentials:{spamrats:{configured:true},spamhaus:{configured:false}}},runtime:{state:'active',applied:true,revision:'a'.repeat(64)},applied_policy:policy,access:{},dns:{available:true,servers:['127.0.0.53']},transition:{pending:false,latest:null}};
  let submitted=false;w.structuredClone=structuredClone;
  w.ClamShieldApiResponse={fetch:async(url,request)=>{const body=Object.fromEntries(request.body);requests.push(body);
   if(body.action==='rbl-status')return {ok:true,json:async()=>({ok:true,...state})};
@@ -60,5 +60,16 @@ test('Review RBLs shows prior skipped and incomplete results separately from set
   assert.match(d.getElementById('cs-rbl-review-results').textContent,/No recorded check/);
   assert.match(d.getElementById('cs-rbl-review-status').textContent,/sample is limited/);
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/Skipped: earlier list matched/);
+ }finally{f.close();}
+});
+
+test('obsolete verification failures do not relabel applied provider choices or request approval',async()=>{
+ const f=fixture();try{await settle();const d=f.w.document;
+  f.state.transition.verification={state:'review',reason:'verification-failed'};
+  d.getElementById('cs-rbl-refresh').click();await settle();
+  assert.match(d.querySelector('[data-rbl-list="psbl"]').textContent,/Enabled/);
+  assert.equal(d.getElementById('cs-rbl-status').textContent,'Settings are applied.');
+  assert.equal(f.requests.some(row=>row.action==='rbl-reverify'),false);
+  assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/verification|reapproval|not confirmed active/i);
  }finally{f.close();}
 });

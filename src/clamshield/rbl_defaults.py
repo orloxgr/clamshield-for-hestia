@@ -18,7 +18,7 @@ FILE='rbl-initialization.json'
 MESSAGES={
  'new-installation':'New installation: PSBL alone will be prepared and access-tested when mail integration is ready. Other lists stay disabled.',
  'legacy-preserved':'Existing installation: saved RBL choices are retained. Legacy native handling changes only with an explicit Apply new RBL setup.',
- 'setup-applied':'New-installation PSBL setup was applied and verified. Later updates do not reset saved choices.',
+ 'setup-applied':'New-installation PSBL setup was applied. Later updates do not reset saved choices.',
  'setup-failed':'New-installation RBL setup stopped. Review Settings / RBLs; no automatic retry will be made. Mail integration remains enabled.',
  'interrupted':'New-installation RBL setup was interrupted. Review its transition; no automatic retry will be made.',
  'choices-changed':'Manual choices or an RBL operation superseded the new-installation defaults. Use explicit review and Apply.',
@@ -137,7 +137,7 @@ class RblDefaults:
             if tested['state']!='passed':raise ClamShieldError('New-installation PSBL access controls failed')
             prepared=self.controller.prepare(expected_revision=created['revision'])
             applied=self.controller.apply(expected_revision=created['revision'],review_token=prepared['review_token'])
-            if not applied.get('verified'):raise ClamShieldError('New-installation RBL runtime was not verified')
+            if not applied.get('applied'):raise ClamShieldError('New-installation RBL configuration was not applied')
         except (OSError,ValueError,TypeError,KeyError,subprocess.SubprocessError,ClamShieldError):
             return self.finish(value,'review','setup-failed')
         return self.finish(value,'complete','setup-applied')

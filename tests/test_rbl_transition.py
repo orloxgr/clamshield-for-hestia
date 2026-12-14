@@ -58,7 +58,7 @@ class TransitionTests(unittest.TestCase):
             return plan,content,policy,inventory
         self.controller.plan=huge
         review=self.prepare()
-        with patch('clamshield.rbl_transition.RblAccess.require') as access:
+        with patch('clamshield.rbl_transition.RblAccess.require') as access, patch.dict('clamshield.rbl_runtime.PRIVATE_LIMITS',{'rbl-applied.json':4096}):
             with self.assertRaisesRegex(EngineError,'storage capacity'):self.apply(review)
             access.assert_not_called()
         self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists())
@@ -70,7 +70,7 @@ class TransitionTests(unittest.TestCase):
         for binding in (None,reviewer|dict(identity='recreated-generation'),reviewer|dict(actor='other')):
             with self.assertRaises(AccessDenied):self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],reviewer=binding)
         self.assertEqual([],self.controller.actions);self.assertFalse(self.controller.config.exists())
-        self.assertTrue(self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],reviewer=reviewer)['verified'])
+        self.assertTrue(self.controller.apply(expected_revision=self.saved['revision'],review_token=review['review_token'],reviewer=reviewer)['applied'])
 
     def test_authorization_revoked_after_preparation_cannot_mutate_files_or_services(self):
         review=self.prepare()
@@ -107,7 +107,7 @@ class TransitionTests(unittest.TestCase):
                 subject='uri-host-ip',scores=[0,1.5,0,1.8])]}}
             return plan,content,policy,inventory
         self.controller.plan=supported
-        self.assertTrue(self.apply(self.prepare())['verified'])
+        self.assertTrue(self.apply(self.prepare())['applied'])
         self.assertEqual(uri,self.controller.runtime.activate.call_args.kwargs['uri']['native'])
         plan,_cf,_policy,inventory=supported(self.saved['revision'])
         inventory['native']['lists']['spamhaus-zen']['rules'][0]['subject']='other-envelope'
@@ -127,8 +127,8 @@ class TransitionTests(unittest.TestCase):
         self.controller=FixtureTransition(self.settings,config=self.root/'owned.cf',plugin=self.root/'owned.pm',
             source=self.source,policy=self.policy)
         self.controller.fixture_generation=1;self.controller.actions=[];self.controller.fail=None
-        self.controller.runtime=Mock();self.controller.runtime.status.return_value={'state':'not-applied','verified':False}
-        self.controller.runtime.activate.return_value={'verified':True,'state':'active'}
+        self.controller.runtime=Mock();self.controller.runtime.status.return_value={'state':'not-applied','applied':False}
+        self.controller.runtime.activate.return_value={'applied':True,'state':'active'}
         self.parser=patch('clamshield.rbl_transition.inspect',return_value={'dns_query_blocked':{}})
         self.parser.start();self.addCleanup(self.parser.stop)
         self.verifier=patch('clamshield.rbl_transition.verify');self.verifier.start();self.addCleanup(self.verifier.stop)
@@ -190,7 +190,7 @@ class TransitionTests(unittest.TestCase):
             inventory['native']['meta_rules']={'CONTENT':dict(kind='mixed')}
             return plan,content,policy,inventory
         self.controller.plan=supported
-        self.assertTrue(self.apply(self.prepare())['verified'])
+        self.assertTrue(self.apply(self.prepare())['applied'])
         self.assertEqual(['restart-native','restart-owned','reload-exim'],self.controller.actions)
         self.assertEqual(['psbl.surriel.com'],self.controller.runtime.activate.call_args.kwargs['zones'])
 
@@ -198,7 +198,7 @@ class TransitionTests(unittest.TestCase):
         plan=self.prepare();self.assertFalse(plan['applied']);self.assertEqual([],self.controller.actions)
         self.assertFalse(self.controller.config.exists());self.assertEqual('current legacy policy',self.policy.read_text())
         self.assertEqual(0,self.controller.runtime.suspend.call_count)
-        self.assertTrue(self.apply(plan)['verified'])
+        self.assertTrue(self.apply(plan)['applied'])
         self.assertEqual(['restart-native','restart-owned','reload-exim'],self.controller.actions)
         self.assertEqual('active',self.controller.read()['state'])
         self.assertEqual(0o640,self.controller.config.stat().st_mode&0o777)
@@ -269,7 +269,7 @@ class TransitionTests(unittest.TestCase):
 
     def test_active_unchanged_apply_verifies_without_restarting(self):
         self.apply(self.prepare())
-        self.controller.runtime.status.return_value=dict(verified=True,state='active',revision=self.saved['revision'])
+        self.controller.runtime.status.return_value=dict(applied=True,state='active',revision=self.saved['revision'])
         count=len(self.controller.actions);result=self.apply(self.prepare())
         self.assertTrue(result['unchanged']);self.assertEqual(count,len(self.controller.actions))
 

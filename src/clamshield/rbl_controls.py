@@ -176,10 +176,8 @@ class RblControls:
         latest=dict(row) if row else None
         if latest:latest['result']=json.loads(latest['result']) if latest['result'] else None
         review=self.review(context)
-        from .rbl_verification import RblVerification
-        verification=RblVerification(self.settings).status()
         self.authorize(context)
-        return dict(pending=bool(pending),latest=latest,review=review,verification=verification)
+        return dict(pending=bool(pending),latest=latest,review=review)
 
     def review(self,context):
         """Only validated key-free projections leave the private journal."""
@@ -205,10 +203,7 @@ class RblControls:
         if action not in TRANSITIONS or action=='rbl-restore':raise ClamShieldError('Save the intended RBL settings; previous settings cannot be restored')
         if action not in ('rbl-restore','rbl-reverify'):self.store.snapshot(expected_revision=revision)
         if action=='rbl-reverify':
-            from .rbl_verification import RblVerification
-            verification=RblVerification(self.settings).status()
-            if verification.get('token')!=token or verification.get('revision')!=revision or verification['state']!='review':
-                raise Conflict('Refresh the stopped runtime verification before retrying')
+            raise ClamShieldError('RBL selections do not require runtime verification. Save provider changes normally.')
         if action=='rbl-apply':
             if acknowledged is not True:raise ClamShieldError('Review and acknowledge the proposed RBL setup before applying')
             reviewed=self.review(context)
@@ -240,11 +235,9 @@ class RblControls:
         if action=='rbl-apply':
             result=controller.apply(expected_revision=payload['revision'],review_token=payload['review_token'],
                 reviewer=self.reviewer(context),authorize=authorize)
-            return {key:result[key] for key in ('state','verified','revision','applied_at','unchanged') if key in result}
+            return {key:result[key] for key in ('state','applied','revision','applied_at','unchanged') if key in result}
         if action=='rbl-restore':return controller.restore(authorize=authorize)
         if action=='rbl-reverify':
-            from .rbl_verification import RblVerification
-            result=RblVerification(self.settings).retry(token=payload['review_token'],revision=payload['revision'],authorize=authorize)
-            if not result.get('verified'):raise ClamShieldError(result['message'])
-            return result
+            # Finish an already queued legacy task without probes or new choices.
+            return self.runtime.status()
         raise ClamShieldError('Unsupported RBL transition')

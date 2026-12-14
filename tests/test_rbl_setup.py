@@ -18,7 +18,7 @@ class SetupTests(TestCase):
             factory.return_value.test.return_value={'state':'passed'}
             checked=[]
             result=apply(self.settings,self.saved['revision'],authorize=lambda:checked.append(True),reviewer={'actor':'admin','identity':'generation'})
-            self.assertTrue(result['verified']);self.assertGreater(len(checked),3)
+            self.assertTrue(result['applied']);self.assertGreater(len(checked),3)
             factory.return_value.test.assert_called_once_with('psbl',expected_revision=self.saved['revision'],acknowledged=True)
             self.assertEqual(['restart-native','restart-owned','reload-exim'],self.controller.actions)
 
@@ -46,7 +46,7 @@ class InstallerTests(TestCase):
 
     def test_existing_saved_choices_are_converted_once_without_defaults_or_history(self):
         self.install();before=(self.state/'rbl-settings.json').read_bytes()
-        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_transition.RblTransition.runtime',create=True),patch('clamshield.rbl_install.RblInstall.import_installed') as imported,patch('clamshield.rbl_setup.apply',return_value={'verified':True}) as applied,patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'verified':False}):
+        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_transition.RblTransition.runtime',create=True),patch('clamshield.rbl_install.RblInstall.import_installed') as imported,patch('clamshield.rbl_setup.apply',return_value={'applied':True}) as applied,patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'applied':False}):
             self.assertEqual('complete',self.installation.once()['state']);self.assertIsNone(self.installation.once())
             imported.assert_not_called();applied.assert_called_once_with(self.settings,self.saved['revision'])
         self.assertEqual(before,(self.state/'rbl-settings.json').read_bytes())
@@ -54,13 +54,13 @@ class InstallerTests(TestCase):
 
     def test_install_conversion_binds_the_published_producer_not_installer_checkout(self):
         self.install();self.installation.source=self.source
-        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'verified':False}),patch('clamshield.rbl_setup.apply',return_value={'verified':True}) as applied:
+        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'applied':False}),patch('clamshield.rbl_setup.apply',return_value={'applied':True}) as applied:
             self.assertEqual('complete',self.installation.once()['state'])
             applied.assert_called_once_with(self.settings,self.saved['revision'],source=self.source)
 
     def test_failed_or_interrupted_conversion_stops_and_never_resets_on_later_install(self):
         self.install()
-        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'verified':False}),patch('clamshield.rbl_setup.apply',side_effect=ClamShieldError('private detail')) as applied:
+        with patch('clamshield.mail_runtime.mode',return_value='active'),patch('clamshield.rbl_runtime.RblRuntime.status',return_value={'applied':False}),patch('clamshield.rbl_setup.apply',side_effect=ClamShieldError('private detail')) as applied:
             self.assertEqual('attention',self.installation.once()['state']);self.assertIsNone(self.installation.once());applied.assert_called_once()
         self.assertNotIn('private detail',(self.state/FILE).read_text())
         gate=self.state/'install-pending.json';gate.write_text(json.dumps({'owner':'clamshield'}));gate.chmod(0o600)
