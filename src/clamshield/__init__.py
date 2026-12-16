@@ -1,3 +1,3 @@
 """ClamShield for Hestia: addon-owned orchestration, Ubuntu-provided engines."""
 
-__version__ = "1.15.6"
+__version__ = "1.15.7"

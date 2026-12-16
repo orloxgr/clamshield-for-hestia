@@ -61,16 +61,22 @@ class UriMetaTests(unittest.TestCase):
         self.assertEqual(2.5,next(row['after'] for row in result['rules'] if row['name']=='URI_HIGH'))
         self.assertAlmostEqual(5.9,result['corrected_score']+uri['score'])
 
-    def test_real_negative_supports_absence_but_provider_error_and_disabled_do_not(self):
+    def test_disabled_uri_is_inactive_but_provider_error_stays_unknown(self):
         def negative(data,name,*args):return reply(data,rcode=3) if name.endswith('.zen.dq.spamhaus.net') else handler(data,name,*args)
         def failed(data,name,*args):return reply(data,rcode=2) if name.endswith('.zen.dq.spamhaus.net') else handler(data,name,*args)
         with DnsFixture(negative) as dns:_p,_r,_u,clear=results(dns)
         self.assertEqual(0,clear['adjustment']);self.assertTrue(clear['complete'])
         with DnsFixture(failed) as dns:_p,_r,_u,unavailable=results(dns)
-        with DnsFixture(handler) as dns:_p,_r,_u,disabled=results(dns,enabled=False)
-        for result in (unavailable,disabled):
-            self.assertEqual(-6,result['adjustment']);self.assertFalse(result['complete'])
-            self.assertIsNone(next(row['truth'] for row in result['rules'] if row['name']=='URI_ABSENT'))
+        with DnsFixture(handler) as dns:plan,root,uri,disabled=results(dns,enabled=False);self.assertEqual([],dns.events)
+        self.assertEqual(0,disabled['adjustment']);self.assertTrue(disabled['complete'])
+        self.assertIs(next(row['truth'] for row in disabled['rules'] if row['name']=='URI_ABSENT'),True)
+        self.assertEqual(disabled,validate_correction(disabled,root,uri=uri))
+        self.assertEqual(-6,unavailable['adjustment']);self.assertFalse(unavailable['complete'])
+        self.assertIsNone(next(row['truth'] for row in unavailable['rules'] if row['name']=='URI_ABSENT'))
+        for schema in (1,2):
+            old=plan.correct(root,evidence(plan),uri=uri,schema=schema)
+            self.assertEqual(-6,old['adjustment']);self.assertFalse(old['complete'])
+            self.assertEqual(old,validate_correction(old,root,uri=uri))
 
     def test_empty_hosts_are_negative_and_incomplete_host_discovery_is_unknown(self):
         with DnsFixture(handler) as dns:_p,_r,_u,empty=results(dns,hosts=[])

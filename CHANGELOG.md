@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.15.7
+
+- Treat explicitly disabled RBL and URL-IP tests as inactive inputs to dependent
+  SpamAssassin rules. An unused DNSWL no longer removes a valid content-rule
+  contribution or falsely marks an otherwise completed message check incomplete.
+  Disabled lists receive no queries and are not reported as DNS negatives.
+- Preserve unknown results for enabled provider failures, ineligible subjects,
+  skipped-after-match checks and missing engine evidence. Saved older decisions
+  retain their original scores and completeness under their recorded schema.
+
 ## 1.15.6
 
 - Keep configured RBLs in use across updates and service restarts. Remove local

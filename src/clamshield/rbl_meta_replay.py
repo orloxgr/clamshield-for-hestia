@@ -158,7 +158,7 @@ class Replay:
                 raise VerificationError('rule-weight-mismatch',**values)
         return evidence
 
-    def correct(self,report,evidence,*,uri=None,schema=2):
+    def correct(self,report,evidence,*,uri=None,schema=3):
         """Separate immutable correction, with its actual decision-time inputs."""
         evidence=self.bind(evidence);plan=self.plan
         result=self.evaluate(report,counts={name:evidence['counts'][name] for name in plan['inputs']},
@@ -168,9 +168,13 @@ class Replay:
             plan=plan,evidence=evidence)
 
     @staticmethod
-    def _leaf(binding,report):
+    def _leaf(binding,report,*,schema):
         identifier=binding['id'];group=CATALOG[identifier].group
-        if identifier not in report['selected'][group]:return None
+        # An explicitly disabled test has no hit, just like an inactive engine
+        # rule. This is selection semantics, not an invented DNS negative.
+        # Selected-but-failed/ineligible/skipped tests below remain unknown.
+        # Old correction schemas retain their original decision-time result.
+        if identifier not in report['selected'][group]:return 0 if schema>=3 else None
         outcomes=[]
         for check in report['checks']:
             if check['group']!=group:continue
@@ -187,7 +191,7 @@ class Replay:
         if not outcomes or None in outcomes or group=='domain-blocklist' and not report['context']['domains_complete']:return None
         return 0
 
-    def evaluate(self,report,*,counts,original_hits,score_set,engine_complete,uri=None,schema=2):
+    def evaluate(self,report,*,counts,original_hits,score_set,engine_complete,uri=None,schema=3):
         """Return a separate correction; do not rewrite original engine evidence.
 
         counts are trusted non-RBL hit counts, original_hits the actually charged
@@ -195,7 +199,7 @@ class Replay:
         Pure provider wrappers are removed, since root already counts the group.
         """
         report=validate_report(report);plan=self.plan
-        if (type(schema) is not int or schema not in (1,2) or
+        if (type(schema) is not int or schema not in (1,2,3) or
                 type(score_set) is not int or not 0<=score_set<=3 or type(engine_complete) is not bool or
                 not isinstance(counts,dict) or set(counts)!=set(plan['inputs']) or
                 any(value is not None and (type(value) is not int or not 0<=value<=1000) for value in counts.values()) or
@@ -210,9 +214,10 @@ class Replay:
                     uri['enabled']!=('spamhaus-zen' in report['selected']['ip-blocklist'])):
                 raise ClamShieldError('URI meta evidence does not match the decision context')
             rows={row['name']:row for row in uri['rules']}
-            values.update({name:None if rows[name]['reason'] is not None or not uri['enabled'] else
-                None if rows[name]['truth'] is None else int(rows[name]['truth']) for name in self.uri_inputs})
-        values.update({name:self._leaf(binding,report) for name,binding in plan['leaves'].items() if 'uri' not in binding})
+            values.update({name:0 if schema>=3 and (not uri['enabled'] or rows[name]['reason']=='disabled') else
+                None if rows[name]['reason'] is not None or not uri['enabled'] or rows[name]['truth'] is None else
+                int(rows[name]['truth']) for name in self.uri_inputs})
+        values.update({name:self._leaf(binding,report,schema=schema) for name,binding in plan['leaves'].items() if 'uri' not in binding})
         results=[]
         for name in plan['order']:
             rule=plan['rules'][name];truth=self._expressions[name].truth(values)
@@ -228,11 +233,11 @@ class Replay:
             if winner:winner['after']=max(0,maximum-uri['score'])
             wrapper=dict(plan_sha256=uri['plan_sha256'],base_score=uri['score'],wrapper_score=maximum,score=max(uri['score'],maximum))
         # Pure category wrappers always contribute zero here: root already
-        # scored that group once. Their unqueried/disabled truth remains unknown
+        # scored that group once. Their unqueried truth remains unknown
         # in evidence, but does not make an otherwise complete correction fail.
         # Mixed dependents still receive None and cannot manufacture absence
         # points. URI wrappers still need truth for their max-once calculation.
-        # Schema1 retains the old decision-time completeness for saved records.
+        # Schema1/2 retain the old decision-time semantics for saved records.
         required=[row for row in results if schema==1 or row['kind']!='category-signal']
         result=dict(schema=schema,plan_sha256=self.digest,score_set=score_set,
             complete=engine_complete and report['complete'] and (not self.uri_inputs or uri['complete']) and all(row['truth'] is not None for row in required),

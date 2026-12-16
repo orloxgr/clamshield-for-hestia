@@ -130,8 +130,10 @@ class ReplayTests(unittest.TestCase):
             report=check(dns,'psbl','spamcop')
             result=self.evaluate(plan,report,hits={'WRAP_SC':0,'WRAP_WL':0})
             self.assertEqual(1,len(dns.events))
-        self.assertTrue(result['complete']);self.assertEqual(2,result['schema'])
-        self.assertTrue(all(row['truth'] is None and row['after']==0 for row in result['rules']))
+        self.assertTrue(result['complete']);self.assertEqual(3,result['schema'])
+        rows={row['name']:row for row in result['rules']}
+        self.assertIsNone(rows['WRAP_SC']['truth']);self.assertIs(rows['WRAP_WL']['truth'],False)
+        self.assertTrue(all(row['after']==0 for row in result['rules']))
         # The report still says skipped, rather than pretending SpamCop was
         # queried and negative; a genuinely failed selected check stays partial.
         self.assertEqual('skipped-after-match',report['checks'][0]['observations'][1]['state'])
@@ -157,7 +159,7 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(result['rules'][0]['truth']);self.assertEqual(0,result['adjustment'])
         self.assertFalse(result['complete'])
 
-    def test_disabled_ineligible_and_partial_engine_inputs_remain_unknown(self):
+    def test_disabled_list_is_inactive_but_ineligible_and_partial_inputs_remain_unknown(self):
         plan=Replay(catalog(leaf('WL','w'),meta('NO_WL','HEADER && !WL',['HEADER','WL'])))
         with DnsFixture(lambda data,*_:reply(data,rcode=3)) as dns:
             disabled=self.evaluate(plan,check(dns),counts={'HEADER':1},hits={'NO_WL':1})
@@ -165,9 +167,44 @@ class ReplayTests(unittest.TestCase):
             local=Snapshot(policy('dnswl'),{},REVISION).check(request(flags=0),domains=[],
                 domains_complete=True,resolver=dns.resolver(),deadline=time.monotonic()+2)
             ineligible=self.evaluate(plan,local,counts={'HEADER':1},hits={'NO_WL':1})
-        for result in (disabled,partial,ineligible):
+        self.assertTrue(disabled['complete']);self.assertIs(disabled['rules'][0]['truth'],True)
+        self.assertEqual(0,disabled['adjustment'])
+        for result in (partial,ineligible):
             self.assertFalse(result['complete']);self.assertIsNone(result['rules'][0]['truth'])
             self.assertEqual(-1,result['adjustment'])
+
+    def test_disabled_dnswl_keeps_real_khop_rule_complete_without_a_lookup(self):
+        value=catalog(leaf('WL','w'),
+            meta('__RCVD_IN_DNSWL','WL',['WL'],0),
+            meta('KHOP_HELO_FCRDNS','__HELO_NOT_RDNS && ! (__VIA_ML || __freemail_safe || __RCVD_IN_DNSWL || __NOT_SPOOFED || __RDNS_SHORT)',
+                 ['__HELO_NOT_RDNS','__VIA_ML','__freemail_safe','__RCVD_IN_DNSWL','__NOT_SPOOFED','__RDNS_SHORT']))
+        plan=Replay(value)
+        counts=dict.fromkeys(plan.plan['inputs'],0);counts['__HELO_NOT_RDNS']=1
+        evidence=dict(schema=1,plans=[plan.digest],score_set=1,complete=True,reason=None,engine_score=1.7,
+            counts=counts,weights={name:row['scores'][1] for name,row in plan.plan['rules'].items()},
+            hits={'KHOP_HELO_FCRDNS':1,'__RCVD_IN_DNSWL':0},charges={'KHOP_HELO_FCRDNS':1,'__RCVD_IN_DNSWL':0})
+        with DnsFixture(lambda *_:self.fail('Disabled DNSWL must not be queried')) as dns:
+            report=check(dns);current=plan.correct(report,evidence)
+            self.assertEqual([],dns.events)
+        self.assertTrue(current['complete']);self.assertEqual(1.7,current['corrected_score'])
+        self.assertEqual(current,validate_correction(current,report))
+        for schema in (1,2):
+            old=plan.correct(report,evidence,schema=schema)
+            self.assertFalse(old['complete']);self.assertAlmostEqual(.7,old['corrected_score'])
+            self.assertEqual(old,validate_correction(old,report))
+
+    def test_disabled_positive_list_is_false_and_other_unknown_inputs_stay_unknown(self):
+        plan=Replay(catalog(leaf('WL','w'),meta('HAS_WL','HEADER && WL',['HEADER','WL']),
+            meta('NO_WL','HEADER && !WL',['HEADER','WL'])))
+        with DnsFixture(lambda *_:self.fail('Disabled list must not be queried')) as dns:
+            report=check(dns)
+            result=self.evaluate(plan,report,counts={'HEADER':1},hits={'HAS_WL':1,'NO_WL':0})
+            partial=self.evaluate(plan,report,counts={'HEADER':None})
+        rows={row['name']:row for row in result['rules']}
+        self.assertIs(rows['HAS_WL']['truth'],False);self.assertIs(rows['NO_WL']['truth'],True)
+        self.assertEqual(0,result['adjustment']);self.assertTrue(result['complete'])
+        self.assertFalse(partial['complete'])
+        self.assertIsNone(next(row for row in partial['rules'] if row['name']=='NO_WL')['truth'])
 
     def test_domain_hits_are_one_signal_even_with_multiple_domains_and_categories(self):
         plan=Replay(catalog(rule('DBL',uri=dict(zone='fixture-key.dbl.dq.spamhaus.net',

@@ -164,6 +164,28 @@ class MessageRblTests(unittest.TestCase):
         self.assertEqual(1,len(self.scan['detections']));self.assertNotIn('private',str(self.scan))
         self.assertFalse(self.scan['rbl_report']['checks'][0]['observations'][0]['queried'])
 
+    def test_disabled_dnswl_keeps_both_engine_views_and_final_policy_complete(self):
+        from clamshield.mail_policy import evaluate,DEFAULTS
+        subjects=self.meta_fixture(dnswl=True);current=self.runtime.load.return_value
+        self.runtime.load.return_value=Applied(Snapshot(policy('psbl','spamcop'),{},REVISION),'b'*64,
+            native_replay=current.native_replay,owned_replay=current.owned_replay)
+        self.request.native_spam_score=6.7;self.request.native_rbl_subjects=json.dumps(subjects)
+        self.scan.update(spam_threshold=5,spam_symbols=['HEADER','ABSENT'])
+        self.scan['spam_report'].update(version=1,complete=1,score=6.7,threshold=5,engine_version='4.0.2',
+            rules_version='fixture',reporter_sha256='e'*64,rules=[
+                dict(name='HEADER',score=.7,description='Inert header',hits=1),
+                dict(name='ABSENT',score=6,description='Inert mixed rule',hits=1)])
+        message=self.message();native=message.native(Mock(),threshold={},deadline=time.monotonic()+2)
+        with DnsFixture(lambda data,*_:reply(data,rcode=3)) as dns,patch('clamshield.rbl_mail.Resolver.system',return_value=dns.resolver()):
+            message.finish(self.scan,native)
+            self.assertEqual(2,len(dns.events))
+            self.assertTrue(all(not name.endswith('.dnswl.org') for _,name in dns.events))
+        self.assertTrue(native['complete']);self.assertEqual(6.7,native['score'])
+        self.assertTrue(self.scan['rbl_meta']['complete']);self.assertEqual(0,self.scan['rbl_meta']['adjustment'])
+        decision=evaluate(DEFAULTS|dict(enabled=True),self.scan,sender='',sha256='a'*64)
+        self.assertTrue(decision['scan_complete']);self.assertNotIn('RblMetaUnavailable',decision.get('scan_errors',[]))
+        self.assertEqual(6.7,decision['spam_score']);self.assertEqual('junk',decision['action'])
+
     def test_unbound_plan_or_wrong_engine_score_issues_no_queries_and_keeps_av(self):
         for missing in (False,True):
             with self.subTest(missing=missing):

@@ -1289,3 +1289,24 @@ The installed continuity baseline had no enabled provider lists; real first-matc
 and credential behavior above was tested in the controlled DNS source fixtures.
 These are not live-provider access or inbox-placement claims. No live change was
 performed. Public CI evidence is recorded separately in the development workspace.
+
+## 1.15.7: disabled inputs in dependent rules — 2026-12-16
+
+An explicitly disabled provider has no active rule hit. Correction schema 3 uses
+zero for its leaves when evaluating dependent SpamAssassin content rules, including
+transitive wrappers and explicitly disabled URL-IP tests. No provider request is
+made and the frozen provider report is not rewritten into a negative DNS answer.
+Previously, mixed rules such as KHOP_HELO_FCRDNS became unknown solely because an
+unused DNSWL input was disabled, removing a content contribution and producing
+RblMetaUnavailable despite complete selected checks.
+
+Enabled DNS errors, ineligible subjects, skipped-after-match providers, incomplete
+discovery and missing engine counts retain their previous unknown semantics.
+There is no new approval gate, retry or change to delivery. Explicit provider
+choices, scores and order are unchanged. Historical correction schema 1/2 records
+are revalidated using their original semantics and are not rewritten on upgrade.
+
+Regression coverage includes the real KHOP expression, disabled positive/negated
+inputs, both native/owned engine views and final policy, URL-IP inactivity, zero
+disabled-provider network requests and exact old-schema validation. Guarded and
+installed acceptance results are recorded in the development workspace.
