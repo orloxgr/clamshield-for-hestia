@@ -1361,3 +1361,16 @@ selection. Existing candidate/query-count bounds remain; no new query time limit
 per-message discovery, update proof or automatic retry is introduced. Manual
 probes use only the entered numeric IPv4/IPv6 endpoint. Save remains required to
 apply a choice and continues to preserve the old active recipe on failure.
+
+
+## 1.15.10: positive and negative reputation sections
+
+Settings groups provider accordions beneath Negative reputation and Positive
+reputation headings. IP blocklists and domain checks belong to the negative
+section; DNSWL, Mailspike reputation and ISIPP IADB to the positive section.
+Labels distinguish Negative priority and Positive priority. Domain checking still
+has its independent order/coverage semantics; these headings do not merge groups.
+Mixed public providers show their different lists under each relevant heading,
+without duplicating list controls or shared key editors. Accordion open states are
+independent per section. The single Save reads all sections together and preserves
+existing policy order, scores, credentials and DNS settings. Runtime is unchanged.

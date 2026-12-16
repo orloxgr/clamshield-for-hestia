@@ -284,3 +284,14 @@ a later candidate failure must not invalidate it or block mail. This expands
 explicit diagnostics only: no extra mail-time queries, timeout, update/restart
 approval gate or automatic settings changes. Preserve historical tests and do not
 attribute a legacy test to today's resolver if its endpoint was never recorded.
+
+
+## Positive and negative RBL sections — 2026-12-16
+
+Settings -> RBLs separates Negative reputation and Positive reputation visually,
+with provider accordions inside each section and labelled independent priorities.
+The two section headings are permitted outside provider accordions by this newer
+explicit user decision. Mixed public providers can have their different lists in
+both sections; each editable list and shared credential is rendered only once.
+Keep one common Save/Refresh bar. Preserve installed scores, choices, credentials,
+DNS settings and exact priority orders; grouping does not change scoring/runtime.

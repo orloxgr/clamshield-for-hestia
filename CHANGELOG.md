@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.15.10
+
+- Separate RBL settings into Negative reputation and Positive reputation sections,
+  with provider accordions and clearly labelled independent priority orders.
+  Mixed public providers appear in each relevant section with each list control
+  rendered once. Keep shared keys, Save, saved selections and scoring unchanged.
+
 ## 1.15.9
 
 - Test the resolver/key currently entered in the form without saving or activating

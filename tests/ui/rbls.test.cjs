@@ -4,8 +4,8 @@ const script=fs.readFileSync(path.resolve(__dirname,'../../panel/rbls.js'),'utf8
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 function fixture(options={}){
  const dom=new JSDOM('<section id="cs-rbls" data-token="csrf" data-owner="tenant"><form id="cs-rbl-form"><button type="submit" id="cs-rbl-save">Save changes</button><button type="button" id="cs-rbl-refresh">Refresh</button><span id="cs-rbl-status"></span><div id="cs-rbl-providers"></div></form></section><section id="cs-rbl-review-page"><button id="cs-rbl-review-refresh">Refresh</button><p id="cs-rbl-review-status"></p><div id="cs-rbl-review-results"></div></section>',{url:'https://panel.test/plugins/clamshield/',runScripts:'outside-only'});
- const w=dom.window,requests=[],catalog=[['psbl','psbl','PSBL','ip-blocklist'],['spamrats-spam','spamrats','SpamRATS Spam','ip-blocklist'],['spamhaus-dbl','spamhaus','Spamhaus DBL','domain-blocklist']].map(([id,provider,label,group])=>({id,provider,label,group,keyed:provider!=='psbl',categories:['spam'],requirements:'Connection requirements',purpose:'Reputation',risk:'Moderate',risk_basis:'Reputation signal',guidance:'https://example.test/help',register:'https://example.test/key'}));
- const policy={lists:Object.fromEntries(catalog.map(row=>[row.id,{enabled:row.id==='psbl',scores:{spam:2}}])),order:{'ip-blocklist':['psbl','spamrats-spam'],'domain-blocklist':['spamhaus-dbl']}};
+ const w=dom.window,requests=[],catalog=[['psbl','psbl','PSBL','ip-blocklist'],['spamrats-spam','spamrats','SpamRATS Spam','ip-blocklist'],['spamhaus-dbl','spamhaus','Spamhaus DBL','domain-blocklist'],...(options.mixed?[['mailspike-bl','mailspike','Mailspike BL','ip-blocklist'],['mailspike-wl','mailspike','Mailspike reputation','ip-reputation'],['dnswl','dnswl','DNSWL','ip-reputation'],['iadb','iadb','ISIPP IADB','ip-reputation']]:[])].map(([id,provider,label,group])=>({id,provider,label,group,keyed:['spamrats','spamhaus'].includes(provider),categories:['spam'],requirements:'Connection requirements',purpose:'Reputation',risk:'Moderate',risk_basis:'Reputation signal',guidance:'https://example.test/help',register:'https://example.test/key'}));
+ const policy={lists:Object.fromEntries(catalog.map(row=>[row.id,{enabled:row.id==='psbl',scores:{spam:row.group==='ip-reputation'?-2:2}}])),order:Object.fromEntries([...new Set(catalog.map(row=>row.group))].map(group=>[group,catalog.filter(row=>row.group===group).map(row=>row.id)]))};
  const state={catalog,draft:{revision:'a'.repeat(64),policy,credentials:{spamrats:{configured:true},spamhaus:{configured:false}}},runtime:{state:'active',applied:true,revision:'a'.repeat(64)},applied_policy:policy,access:{},dns:{available:true,servers:['127.0.0.53']},transition:{pending:false,latest:null}};
  let submitted=false;w.structuredClone=structuredClone;
  w.ClamShieldApiResponse={fetch:async(url,request)=>{const body=Object.fromEntries(request.body);requests.push(body);
@@ -21,13 +21,13 @@ function fixture(options={}){
 
 test('settings show only provider accordions with DNS diagnostics confined to failed connections',async()=>{
  const f=fixture();try{await settle();const d=f.w.document,container=d.getElementById('cs-rbl-providers');
-  assert.deepEqual([...container.children].map(row=>row.dataset.provider),['spamrats','spamhaus','psbl']);
+  assert.deepEqual([...container.querySelectorAll('[data-provider]')].map(row=>row.dataset.provider),['spamrats','spamhaus','psbl']);
   for(const name of ['spamrats','spamhaus'])assert.equal(container.querySelector('[data-key="'+name+'"]').closest('[data-provider]').dataset.provider,name);
   assert.equal(d.querySelector('[data-rbl-list="spamrats-spam"]').closest('[data-provider]').dataset.provider,'spamrats');
   assert.equal(d.querySelector('[data-rbl-list="spamhaus-dbl"]').closest('[data-provider]').dataset.provider,'spamhaus');
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/Migration|New RBL setup|Native SpamAssassin|observations|Restore|Prepare/);
   assert.equal(d.getElementById('cs-rbl-save').closest('details'),null);
-  assert.ok([...container.children].every(row=>row.tagName==='DETAILS'&&!row.open));
+  assert.ok([...container.querySelectorAll('[data-provider]')].every(row=>row.tagName==='DETAILS'&&!row.open));
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/127\.0\.0\.53|Uses the server DNS|All lists use this resolver/);
   f.state.access.psbl={state:'failed',reason:'dns-unavailable',finished:1,observations:{}};
   d.getElementById('cs-rbl-refresh').click();await settle();
@@ -107,5 +107,24 @@ test('Test uses the entered manual resolver before Save and replaces old status 
 test('Test request errors replace the inline old result instead of leaving it unchanged',async()=>{
  const f=fixture({testError:true});try{await settle();const section=f.w.document.querySelector('[data-rbl-list="psbl"]');section.querySelector('[data-test]').click();await settle();
   assert.equal(section.querySelector('[data-access]').textContent,'Connection test failed: Resolver query failed');
+ }finally{f.close();}
+});
+
+
+test('positive and negative sections keep independent priority orders and unique saved controls',async()=>{
+ const f=fixture({mixed:true});try{await settle();const d=f.w.document,negative=d.querySelector('[data-reputation-group="negative"]'),positive=d.querySelector('[data-reputation-group="positive"]');
+  assert.equal(negative.querySelector('h3').textContent,'Negative reputation');assert.equal(positive.querySelector('h3').textContent,'Positive reputation');
+  assert.deepEqual([...negative.querySelectorAll('[data-rbl-list]')].map(row=>row.dataset.rblList),['spamrats-spam','spamhaus-dbl','psbl','mailspike-bl']);
+  assert.deepEqual([...positive.querySelectorAll('[data-rbl-list]')].map(row=>row.dataset.rblList),['mailspike-wl','dnswl','iadb']);
+  for(const info of f.state.catalog)assert.equal(d.querySelectorAll('[data-rbl-list="'+info.id+'"]').length,1);
+  assert.equal(d.querySelectorAll('[data-key="spamrats"]').length,1);assert.equal(d.querySelectorAll('#cs-rbl-save').length,1);
+  assert.match(negative.textContent,/Negative priority/);assert.match(positive.textContent,/Positive priority/);
+  assert.equal(positive.querySelector('[data-priority="dnswl"]').options.length,3);
+  assert.equal(negative.querySelector('[data-priority="psbl"]').value,'1');assert.equal(positive.querySelector('[data-priority="mailspike-wl"]').value,'1');
+  d.getElementById('cs-rbl-form').dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await settle();await settle();
+  const saved=f.requests.find(row=>row.action==='rbl-save-apply');assert.deepEqual(JSON.parse(saved.policy),f.state.draft.policy);
+  const mailspike=[...d.querySelectorAll('[data-provider="mailspike"]')];mailspike[0].open=true;d.getElementById('cs-rbl-refresh').click();await settle();
+  assert.equal(d.querySelector('[data-reputation="negative"][data-provider="mailspike"]').open,true);
+  assert.equal(d.querySelector('[data-reputation="positive"][data-provider="mailspike"]').open,false);
  }finally{f.close();}
 });

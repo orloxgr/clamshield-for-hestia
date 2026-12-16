@@ -1,4 +1,4 @@
-/* Managed by clamshield; one provider accordion and one explicit Save flow. */
+/* Managed by clamshield; provider accordions grouped by reputation and one explicit Save flow. */
 (() => {
  'use strict';
  const root=document.getElementById('cs-rbls');if(!root)return;
@@ -52,27 +52,32 @@
   return {policy:JSON.stringify(policy),credentials:JSON.stringify(credentials),dns:JSON.stringify(dns),revision:state.draft.revision};
  }
  function render(){
-  const target=$('cs-rbl-providers'),opened=new Set([...target.querySelectorAll('details[data-provider][open]')].map(row=>row.dataset.provider));target.replaceChildren();dirty=false;
+  const target=$('cs-rbl-providers'),opened=new Set([...target.querySelectorAll('details[data-provider][open]')].map(row=>row.dataset.reputation+':'+row.dataset.provider));target.replaceChildren();dirty=false;
   if(!state.draft){controls();return;}
-  const draft=state.draft;
-  for(const provider of providers){
-   const catalog=state.catalog.filter(info=>info.provider===provider);if(!catalog.length)continue;
+  const draft=state.draft,keyEditors=new Set();
+  for(const reputation of ['negative','positive']){
+   const belongs=info=>(info.group==='ip-reputation'?'positive':'negative')===reputation;
+   if(!state.catalog.some(belongs))continue;
+   const groupSection=node('section');groupSection.dataset.reputationGroup=reputation;
+   groupSection.append(node('h3',reputation==='negative'?'Negative reputation':'Positive reputation'));
+   for(const provider of providers){
+   const catalog=state.catalog.filter(info=>info.provider===provider&&belongs(info));if(!catalog.length)continue;
    const active=catalog.filter(info=>state.applied_policy?.lists[info.id]?.enabled).length;
    const requested=catalog.filter(info=>draft.policy.lists[info.id].enabled).length;
    const label=state.runtime?.applied?(active?'Enabled':'Disabled'):(requested?'Not applied':'Disabled');
-   const details=disclosure(names[provider]+' · '+label);details.dataset.provider=provider;details.open=opened.has(provider);
+   const details=disclosure(names[provider]+' · '+label);details.dataset.provider=provider;details.dataset.reputation=reputation;details.open=opened.has(reputation+':'+provider);
    const info=catalog[0];paragraph(details,info.requirements);
    if(!state.runtime?.applied)for(const issue of state.installation?.issues?.[provider]||[]){details.open=true;paragraph(details,issue==='key'?'Enter your provider key to use the installed checks.':'Some installed categories have no usable score. Open Scores below and enter the missing values before enabling the list.');}
    const links=node('p');link(links,info.keyed?'Get a key':'Provider information',info.register||info.guidance);link(links,'Terms',info.terms);details.append(links);
-   if(info.keyed){const line=node('p'),key=node('input',undefined,{type:'password',className:'form-control',autocomplete:'new-password',maxLength:63,placeholder:draft.credentials[provider]?.configured?'Key saved — leave blank to keep':'Provider key'});key.dataset.key=provider;field(line,'Key',key);details.append(line);
+   if(info.keyed&&!keyEditors.has(provider)){keyEditors.add(provider);const line=node('p'),key=node('input',undefined,{type:'password',className:'form-control',autocomplete:'new-password',maxLength:63,placeholder:draft.credentials[provider]?.configured?'Key saved — leave blank to keep':'Provider key'});key.dataset.key=provider;field(line,'Key',key);details.append(line);
     const clear=node('input',undefined,{type:'checkbox'});clear.dataset.clearKey=provider;field(details,'Remove saved key',clear);}
    for(const info of catalog){
     const value=draft.policy.lists[info.id],section=node('fieldset',undefined,{className:'cs-rbl-list'});section.dataset.rblList=info.id;
     section.append(node('legend',info.label));const enabled=node('input',undefined,{type:'checkbox',checked:value.enabled});enabled.dataset.enabled=info.id;field(section,'Enabled',enabled);
     paragraph(section,info.purpose+'. False-positive risk: '+info.risk+'. '+info.risk_basis);
     const group=draft.policy.order[info.group];if(group.length>1){const select=node('select',undefined,{className:'form-select'});select.dataset.priority=info.id;
-     group.forEach((_,index)=>select.append(node('option',String(index+1),{value:String(index+1)})));select.value=String(group.indexOf(info.id)+1);field(section,'Priority',select);
-     paragraph(section,info.group==='ip-blocklist'?'A lower number is checked first. After a match, later IP lists are skipped.':'Priority within sender reputation checks.');}
+     group.forEach((_,index)=>select.append(node('option',String(index+1),{value:String(index+1)})));select.value=String(group.indexOf(info.id)+1);field(section,reputation==='negative'?'Negative priority':'Positive priority',select);
+     paragraph(section,info.group==='ip-blocklist'?'Order within negative IP lists. 1 is checked first; later lists stop after a match.':'Order within positive IP lists. 1 is checked first; later lists stop after a match.');}
     if(info.group==='domain-blocklist')paragraph(section,'Checks each different domain; adds only the greatest category score once per email.');
     const scores=disclosure('Scores');scores.className='';
     for(const category of info.categories){const line=node('p'),score=node('input',undefined,{className:'form-control',type:'number',min:info.group==='ip-reputation'?-100:0,max:info.group==='ip-reputation'?0:100,step:'any',required:value.enabled,value:Object.hasOwn(value.scores,category)?String(value.scores[category]):'',placeholder:'Enter a score'});score.dataset.score=category;field(line,category,score);scores.append(line);}
@@ -97,7 +102,9 @@
      }catch(error){status.textContent='Connection test failed: '+error.message;throw error;}}));
     section.append(test,status);details.append(section);
    }
-   target.append(details);
+   groupSection.append(details);
+   }
+   target.append(groupSection);
   }
   controls();
  }
