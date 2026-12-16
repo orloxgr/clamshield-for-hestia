@@ -65,6 +65,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         // Keep {} as an object through the JSON bridge; [] must stay an array.
         $request['policy'] = json_decode($_POST['policy']);
     }
+    if (isset($_POST['dns'])) {
+        if (!is_string($_POST['dns'])) $respond(400,['ok'=>false,'error'=>'Invalid RBL DNS settings.']);
+        $cs_rbl_dns=json_decode($_POST['dns']);
+        if (!is_object($cs_rbl_dns)) $respond(400,['ok'=>false,'error'=>'Invalid RBL DNS settings.']);
+        $request['dns']=$cs_rbl_dns;
+    }
     if (isset($_POST['credentials'])) {
         if (!is_string($_POST['credentials'])) $respond(400,['ok'=>false,'error'=>'Invalid RBL credentials.']);
         $cs_rbl_credentials=json_decode($_POST['credentials']);

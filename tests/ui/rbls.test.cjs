@@ -46,6 +46,20 @@ test('Save is one operation that applies once, retaining keys without exposing t
  }finally{f.close();}
 });
 
+test('per-list DNS automatic/manual controls stay inside accordions and save the selected override',async()=>{
+ const f=fixture();try{await settle();const d=f.w.document,section=d.querySelector('[data-rbl-list="psbl"]'),mode=section.querySelector('[data-dns-mode]'),address=section.querySelector('[data-dns-address]');
+  assert.equal(mode.value,'auto');assert.equal(address.closest('p').hidden,true);
+  assert.equal(mode.closest('[data-provider]').dataset.provider,'psbl');
+  mode.value='manual';mode.dispatchEvent(new f.w.Event('change',{bubbles:true}));
+  assert.equal(address.closest('p').hidden,false);assert.equal(address.required,true);address.value='127.0.0.1';
+  d.getElementById('cs-rbl-form').dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));await settle();await settle();
+  const saved=f.requests.find(row=>row.action==='rbl-save-apply'),dns=JSON.parse(saved.dns);
+  assert.deepEqual(dns.psbl,{mode:'manual',address:'127.0.0.1'});
+  assert.deepEqual(dns['spamrats-spam'],{mode:'auto',address:''});
+  assert.equal(f.requests.some(row=>row.action==='rbl-test-access'),false);
+ }finally{f.close();}
+});
+
 test('failed application reports failure as text without claiming activation or retrying',async()=>{
  const f=fixture({fail:true});try{await settle();const d=f.w.document;d.getElementById('cs-rbl-save').click();await settle();await settle();
   assert.equal(f.requests.filter(row=>row.action==='rbl-save-apply').length,1);

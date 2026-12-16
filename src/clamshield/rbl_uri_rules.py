@@ -76,7 +76,8 @@ class UriRules:
                 if kind=='ZEN':
                     try:query=query_name('spamhaus-zen',subject,key)
                     except ClamShieldError:return observation(kind,subject,Answer('failed',reason='configuration-required'),False)
-                    answer=resolver.lookup(query,deadline=deadline)
+                    target=resolver.for_list('spamhaus-zen') if hasattr(resolver,'for_list') else resolver
+                    answer=target.lookup(query,deadline=deadline)
                 elif kind=='NS':answer=resolver.lookup_ns(subject,deadline=deadline)
                 else:answer=resolver.lookup(subject,deadline=deadline)
             except (DnsError,OSError,TimeoutError,AttributeError):answer=Answer('failed',reason='resolver-unavailable')

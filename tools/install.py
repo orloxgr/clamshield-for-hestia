@@ -178,6 +178,10 @@ def install(args,lifecycle):
         shutil.copytree(SOURCE / folder, release / folder,
                         ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'lab*'))
     shutil.copyfile(SOURCE / 'entry.py', release / 'entry.py')
+    # Link only to Ubuntu libc/libresolv; inherit native resolver policy for
+    # explicitly selected nameservers without independent Python time budgets.
+    run('/usr/bin/gcc','-shared','-fPIC','-O2','-Wall','-Wextra','-Werror',
+        str(release/'native/rbl_resolver.c'),'-lresolv','-o',str(release/'native/rbl-resolver.so'))
     (release / '.clamshield-owner').write_text(OWNER + '\n')
     for directory, _, files in os.walk(release):
         os.chmod(directory, 0o755)

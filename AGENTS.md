@@ -239,3 +239,30 @@ message; they are not a global permission to run configured RBLs. Provider tests
 remain diagnostics/on an explicit Save, never an update/restart approval gate.
 Do not delete historical notices as a substitute for the user's Clear action.
 Publish the fix on main for user installation; no live deployment is authorized.
+
+
+## Per-list DNS resolver selection — 2026-12-16
+
+User approved automatic selection on explicit RBL enable/Save/Test, with a manual
+IPv4/IPv6 override inside each list's provider accordion. Candidate order is the
+retained selection/system resolver, listening local DNS services, then configured
+upstreams. No arbitrary public DNS fallback or network range scan. A candidate
+must pass published positive/negative provider controls; testing originates from
+the actual server, not from a fixed assumption that its own IP is listed.
+
+Persist selected routes in the applied recipe. Normal mail uses those routes,
+without discovery, background reapproval or automatic route switching on errors.
+Updates/restarts retain routes. Tests and mail share the same native libc transport
+policy; no new mail/DNS timeouts. First-match suppression, provider error decoding,
+zero points on failures and native delivery continuity remain mandatory.
+
+User explicitly requested disclosure of blockers. Existing explicit Save behavior
+remains: invalid manual addresses are rejected; if no candidate passes access
+controls for an enabled list, the new recipe is not applied and the previous
+active recipe remains. No failed provider test, resolver outage or stale access
+test may block native mail or suspend a previously applied selection on update.
+Publish on main after guarded source, UI and installed lab tests; no live change.
+
+The pre-existing one-minute repeated-test cooldown applies only to the same
+unchanged revision. A corrected resolver/key Save must be testable immediately.
+This restriction is confined to the explicit Test action and never gates mail.

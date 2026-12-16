@@ -54,7 +54,8 @@ def evaluate(subject, identifiers, scores, resolver, *, keys=None, deadline):
             complete = False
             continue
         before = resolver.sent_queries
-        answer = resolver.lookup(query, deadline=deadline)
+        target=resolver.for_list(row.id) if hasattr(resolver,'for_list') else resolver
+        answer = target.lookup(query, deadline=deadline)
         observation['queried'] = resolver.sent_queries > before
         if answer.state == 'not-listed':
             observation['state'] = 'not-listed'

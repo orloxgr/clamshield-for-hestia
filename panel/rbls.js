@@ -23,16 +23,18 @@
   try{await action();}catch(error){message(error.message);}finally{for(const [input,disabled] of original)input.disabled=disabled;busy=false;controls();}}
  function changed(){dirty=true;message('Unsaved changes. Save changes to apply them.');for(const button of form.querySelectorAll('[data-test]'))button.disabled=true;}
  function accessText(id){const item=state.access?.[id];if(!item)return 'Connection not tested';
-  if(item.state==='passed')return 'Connection works · '+date(item.finished)+(item.fresh?'':' · Test expired');
+  if(item.state==='passed')return 'Connection works'+(item.selected?' · Tested DNS: '+(item.selected==='system'?'System default':item.selected):'')+' · '+date(item.finished)+
+   (item.selected&&state.runtime?.applied&&(state.applied_dns_routes?.[id]||'system')!==item.selected?' · Save changes to use this DNS resolver.':'');
   if(item.state==='testing')return 'Connection test did not finish. Refresh before testing again.';
   const denied=Object.values(item.observations||{}).some(row=>row.reason==='provider-access-error'||row.state==='blocked');
-  const resolver=(state.dns?.servers||[]).join(', ');
+  const resolver=item.attempts?.map(row=>row.selected==='system'?'System default':row.selected).join(', ')||(state.dns?.servers||[]).join(', ');
   return (denied?'Provider denied access. Check your key, subscription and DNS resolver.':item.reason==='dns-unavailable'?'DNS lookup failed. Check the server resolver.':'Connection test failed. Check provider access and try Test connection.')+(resolver?' DNS resolver: '+resolver+'.':'')+' · '+date(item.finished);
  }
  function link(parent,text,url){if(!url)return;const a=node('a',text,{href:url,target:'_blank',rel:'noopener noreferrer'});parent.append(a,document.createTextNode(' '));}
- function values(){const policy=structuredClone(state.draft.policy),credentials={};
+ function values(){const policy=structuredClone(state.draft.policy),credentials={},dns={};
   for(const section of form.querySelectorAll('[data-rbl-list]')){const id=section.dataset.rblList;policy.lists[id]={enabled:section.querySelector('[data-enabled]').checked,scores:{}};
-   for(const input of section.querySelectorAll('[data-score]'))if(input.value!=='')policy.lists[id].scores[input.dataset.score]=Number(input.value);}
+   for(const input of section.querySelectorAll('[data-score]'))if(input.value!=='')policy.lists[id].scores[input.dataset.score]=Number(input.value);
+   const mode=section.querySelector('[data-dns-mode]').value;dns[id]={mode,address:mode==='manual'?section.querySelector('[data-dns-address]').value.trim():''};}
   for(const [group,ids] of Object.entries(policy.order)){if(ids.length<2)continue;
    const ordered=ids.map(id=>[id,Number(form.querySelector('[data-priority="'+id+'"]').value)]);
    if(new Set(ordered.map(([,position])=>position)).size!==ids.length)throw new Error('Each list must have a different priority within its group.');
@@ -43,7 +45,7 @@
     input.closest('[data-provider]').open=true;input.focus();throw new Error(names[provider]+': enter a provider key or disable its lists.');}
    credentials[provider]=clear?null:input.value;
   }
-  return {policy:JSON.stringify(policy),credentials:JSON.stringify(credentials),revision:state.draft.revision};
+  return {policy:JSON.stringify(policy),credentials:JSON.stringify(credentials),dns:JSON.stringify(dns),revision:state.draft.revision};
  }
  function render(){
   const target=$('cs-rbl-providers'),opened=new Set([...target.querySelectorAll('details[data-provider][open]')].map(row=>row.dataset.provider));target.replaceChildren();dirty=false;
@@ -74,6 +76,14 @@
     if(value.enabled&&missing){scores.open=true;details.open=true;paragraph(section,'Enter the missing category scores before enabling this list. Existing installed scores are kept.');}
     enabled.addEventListener('change',()=>{for(const input of scores.querySelectorAll('input'))input.required=enabled.checked;if(enabled.checked&&missing){scores.open=true;details.open=true;}});
     section.append(scores);
+    const preference=draft.dns?.[info.id]||{mode:'auto',address:''},dnsMode=node('select',undefined,{className:'form-select'});
+    dnsMode.dataset.dnsMode=info.id;dnsMode.append(node('option','Automatic',{value:'auto'}),node('option','Manual',{value:'manual'}));dnsMode.value=preference.mode;
+    field(section,'DNS resolver',dnsMode);
+    const dnsAddress=node('input',undefined,{className:'form-control',type:'text',value:preference.address,placeholder:'IPv4 or IPv6 resolver address',maxLength:45});dnsAddress.dataset.dnsAddress=info.id;
+    const manual=node('p');field(manual,'Resolver address',dnsAddress);section.append(manual);
+    const updateDns=()=>{manual.hidden=dnsMode.value!=='manual';dnsAddress.required=dnsMode.value==='manual';};updateDns();dnsMode.addEventListener('change',updateDns);
+    const used=state.applied_dns_routes?.[info.id];
+    if(state.applied_policy?.lists[info.id]?.enabled)paragraph(section,'Using DNS: '+(!used||used==='system'?'System default':used));
     const test=node('button','Test connection',{type:'button',className:'button'}),status=node('p',accessText(info.id),{role:'status'});test.dataset.test=info.id;
     test.addEventListener('click',()=>run(async()=>{if(dirty)throw new Error('Save changes first; saving also tests the connection.');status.textContent='Testing connection…';
      const result=await request('rbl-test-access',{list:info.id,revision:draft.revision,acknowledged:'true'});state.access[info.id]=result.access;status.textContent=accessText(info.id);}));

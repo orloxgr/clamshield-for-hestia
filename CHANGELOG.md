@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.15.8
+
+- Select a working DNS resolver per RBL on an explicit Save/Test connection,
+  using provider positive/negative controls. Try the retained/system selection,
+  then discovered local DNS listeners and configured upstreams. Add Automatic
+  and Manual resolver controls inside each provider's accordion.
+- Use the saved resolver for actual message checks, including URL-IP provider
+  queries, while preserving first-match request suppression and shared query
+  bounds. Retain the selection across updates/restarts without new approvals.
+- Explicit resolver transport inherits libc retry, timeout and TCP fallback
+  policy. It does not change the operating system's DNS configuration. Provider
+  failures remain incomplete and never stop native mail delivery. A failed
+  explicit Save retains the previously applied configuration.
+- Limit the existing repeated-test cooldown to unchanged settings, so a corrected
+  resolver/key Save can be tested immediately instead of being refused for a minute.
+
 ## 1.15.7
 
 - Treat explicitly disabled RBL and URL-IP tests as inactive inputs to dependent

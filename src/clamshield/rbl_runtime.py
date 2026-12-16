@@ -270,7 +270,7 @@ class RblRuntime:
         native_policy=NativePolicy(value['native_policy']) if 'native_policy' in value else None
         uri=uri_plans(value.get('uri'))
         record=value['record']
-        return Applied(Snapshot(record['policy'],record['keys'],value['revision']),
+        return Applied(Snapshot(record['policy'],record['keys'],value['revision'],routes=record.get('routes',{})),
                        hashlib.sha256(self.source.read_bytes()).hexdigest(),
                        native_replay=plans['native'] if plans is not None else None,
                        owned_replay=plans['owned'] if plans is not None else None,native_policy=native_policy,

@@ -27,6 +27,7 @@ class AccessTests(unittest.TestCase):
         self.settings=SimpleNamespace(state=Path(temp.name));self.settings.state.chmod(0o700)
         self.store=RblSettings(self.settings);self.saved=self.store.initialize(policy('psbl'))
         self.access=RblAccess(self.settings)
+        discovery=patch('clamshield.rbl_access.candidates',return_value=[]);discovery.start();self.addCleanup(discovery.stop)
 
     def run_test(self,identifier='psbl',**changes):
         return self.access.test(identifier,**(dict(expected_revision=self.saved['revision'],acknowledged=True)|changes))

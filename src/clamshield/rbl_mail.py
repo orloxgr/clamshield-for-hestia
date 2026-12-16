@@ -4,6 +4,7 @@ Unavailable delegation never suppresses independent AV/YARA findings. Scores
 without a matching delegation proof are discarded rather than double-counted.
 """
 from copy import deepcopy
+import json
 import subprocess
 import time
 
@@ -122,14 +123,19 @@ class MessageRbl:
             if subjects is None and not ip_only:raise EngineError('No verified MIME subjects are available')
             if ip_only:source='native-ip-only'
             reason='evaluation-unavailable';stage='evaluation'
+            selected=json.loads(applied.snapshot._routes)
             try:
                 resolver=MessageResolver(Resolver.system(maximum_queries=24))
             except FAILURES:
                 # Emit actual unavailable coverage without network requests.
                 # Dependent !LIST rules still need correction on this path.
                 resolver=MessageResolver(UnavailableResolver())
-                scan['complete']=False;scan.setdefault('errors',[]).append('RblUnavailable')
-                scan['rbl_error']=dict(reason=reason,revision=revision)
+                if not selected:
+                    scan['complete']=False;scan.setdefault('errors',[]).append('RblUnavailable')
+                    scan['rbl_error']=dict(reason=reason,revision=revision)
+            if selected:
+                from .rbl_resolvers import RoutedResolver
+                resolver=RoutedResolver(resolver._resolver,selected)
             if ip_only:
                 # No content engine was requested for these unmanaged recipients.
                 # Domain discovery remains explicitly unavailable, never empty/

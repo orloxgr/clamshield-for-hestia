@@ -38,6 +38,7 @@ class RblControls:
         with self.store.locked() as directory:applied=self.runtime._read(directory)
         result=dict(draft=draft,catalog=[row|dict(control_source=controls(row['id'])[2]) for row in catalog()],
             runtime=self.runtime.status(),applied_policy=deepcopy(applied['record']['policy']) if applied and applied['state'] in ('active','review') else None,
+            applied_dns_routes=deepcopy(applied['record'].get('routes',{})) if applied else {},
             access=self.access.status(draft['revision'] if draft else None),legacy=self.legacy(),
             transition=self.transition_status(context),activation_available=True,
             activation_note='Save changes tests provider connections and applies the saved settings.')
@@ -77,13 +78,13 @@ class RblControls:
         self.authorize(context)
         return dict(inventory=inventory,score_proposals=changes,saved=False,applied=False)
 
-    def save(self,context,policy,revision,credentials):
+    def save(self,context,policy,revision,credentials,dns=None):
         self.authorize(context)
-        draft=self.store.save(policy,expected_revision=revision,credentials=credentials)
+        draft=self.store.save(policy,expected_revision=revision,credentials=credentials,dns=dns)
         self.audit.audit(context,'rbl.settings_saved','server',{'revision':draft['revision']})
         return dict(draft=draft,saved=True,applied=False)
 
-    def save_apply(self,context,policy,revision,credentials):
+    def save_apply(self,context,policy,revision,credentials,dns=None):
         context=self.administrator(context)
         with RblTransition(self.settings).locked():
             self.authorize(context)
@@ -91,7 +92,7 @@ class RblControls:
                 pending=db.execute("SELECT 1 FROM maintenance WHERE action IN ('rbl-prepare','rbl-apply','rbl-restore','rbl-reverify','rbl-configure') AND status IN ('queued','running') LIMIT 1").fetchone()
             if pending:raise Conflict('RBL settings are already being applied. Wait for the result before saving again.')
             with self.store.locked() as directory:previous=self.store._read(directory)
-            draft=self.store.save(policy,expected_revision=revision,credentials=credentials)
+            draft=self.store.save(policy,expected_revision=revision,credentials=credentials,dns=dns)
             with self.store.locked() as directory:current=self.store._read(directory)
             self.access.carry(previous,current)
             self.authorize(context)

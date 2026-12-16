@@ -49,8 +49,9 @@ class Snapshot:
     revision: str
     _policy: str = field(repr=False)
     _keys: str = field(repr=False)
+    _routes: str = field(repr=False)
 
-    def __init__(self, policy, keys, revision):
+    def __init__(self, policy, keys, revision,*,routes=None):
         policy = validate(policy)
         keys = validate_keys(keys, policy)
         if not isinstance(revision, str) or not re.fullmatch(r'[a-f0-9]{64}', revision):
@@ -58,6 +59,8 @@ class Snapshot:
         object.__setattr__(self, 'revision', revision)
         object.__setattr__(self, '_policy', _json(policy))
         object.__setattr__(self, '_keys', _json(keys))
+        from .rbl_resolvers import routes as validate_routes
+        object.__setattr__(self, '_routes', _json(validate_routes(routes or {})))
 
     def check_discovered(self, request, discovery, *, producer_sha256, resolver, deadline):
         """Bind trusted scanner URI evidence to this message's frozen revision.
@@ -174,6 +177,9 @@ class Snapshot:
                       context=dict(peer=peer, peer_status=peer_status, domains=subjects,
                                    domains_complete=domains_complete), checks=checks,
                       complete=complete, score=_total(checks))
+        routes=json.loads(self._routes)
+        if routes:
+            result.update(schema=2,dns_routes={identifier:routes.get(identifier,'system') for identifier in weights})
         return validate_report(result)
 
 
@@ -238,9 +244,9 @@ def _check_result(row, identifiers, weights):
 
 def validate_report(value):
     """Bound and verify stored decision-time evidence; never reload current policy."""
-    if (not isinstance(value, dict) or set(value) != {'schema', 'revision', 'selected', 'weights',
+    if (not isinstance(value, dict) or set(value)-({'dns_routes'} if value.get('schema')==2 else set()) != {'schema', 'revision', 'selected', 'weights',
             'context', 'checks', 'complete', 'score'} or type(value['schema']) is not int or
-            value['schema'] != 1 or not isinstance(value['revision'], str) or
+            value['schema'] not in (1,2) or not isinstance(value['revision'], str) or
             not re.fullmatch(r'[a-f0-9]{64}', value['revision'])):
         raise ClamShieldError('Invalid RBL decision snapshot')
     selected, weights, context, checks = (value[key] for key in ('selected', 'weights', 'context', 'checks'))
@@ -261,6 +267,9 @@ def validate_report(value):
             lists[identifier] = dict(enabled=True, scores=weights.get(identifier))
     if set(weights) != {identifier for group in selected.values() for identifier in group}:
         raise ClamShieldError('Invalid RBL selected weights')
+    if value['schema']==2:
+        from .rbl_resolvers import routes
+        if 'dns_routes' not in value or set(routes(value['dns_routes']))!=set(weights):raise ClamShieldError('Invalid decision-time DNS routes')
     validate(dict(lists=lists, order=order))
     peer_status, peer, domains = (context[key] for key in ('peer_status', 'peer', 'domains'))
     if not isinstance(peer_status, str) or peer_status not in INELIGIBLE | {'external'}:

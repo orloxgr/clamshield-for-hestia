@@ -21,23 +21,29 @@ PRIVATE_LIMITS={'rbl-installation.json':4096,'rbl-settings.json':LIMIT,'rbl-appl
 
 
 def validate_record(record):
-    if (not isinstance(record, dict) or set(record) != {'schema', 'generation', 'policy', 'keys'} or
+    if (not isinstance(record, dict) or set(record)-{'dns','routes'} != {'schema', 'generation', 'policy', 'keys'} or
             type(record['schema']) is not int or record['schema'] != 1 or
             not isinstance(record['generation'], str) or len(record['generation']) != 64 or
             any(c not in '0123456789abcdef' for c in record['generation'])):
         raise ClamShieldError('Invalid private RBL settings')
     policy = validate(record['policy'])
     validate_keys(record['keys'], policy)
+    from .rbl_resolvers import preferences,routes,preference
+    if 'dns' in record:preferences(record['dns'])
+    if 'routes' in record:
+        for identifier,selected in routes(record['routes']).items():
+            pref=preference(record,identifier)
+            if pref['mode']=='manual' and selected!=pref['address']:raise ClamShieldError('Manual DNS route contradicts its selection')
     return dict(record, policy=policy)
 
 
 def public(record):
     """No raw/masked key fragment or key-dependent unsalted digest leaves storage."""
     record = validate_record(record)
-    material = json.dumps([record['generation'], record['policy']], sort_keys=True,
+    material = json.dumps([record['generation'], record['policy']]+([record['dns']] if 'dns' in record else []), sort_keys=True,
                           separators=(',', ':')).encode()
     return dict(policy=record['policy'], revision=hashlib.sha256(material).hexdigest(),
-                credentials={provider: dict(configured=provider in record['keys'])
+                dns=record.get('dns',{}),routes=record.get('routes',{}),credentials={provider: dict(configured=provider in record['keys'])
                              for provider in sorted(KEY_PROVIDERS)}, activation='draft')
 
 
@@ -174,7 +180,7 @@ class RblSettings:
                 raise Conflict('RBL settings changed. Reload before preparing the transition.')
             return Snapshot(record['policy'], record['keys'], expected_revision)
 
-    def save(self, policy, *, expected_revision, credentials=None):
+    def save(self, policy, *, expected_revision, credentials=None,dns=None):
         """Blank key keeps, null clears, a replacement validates; no key is echoed."""
         with self.locked() as directory:
             record = self._read(directory)
@@ -195,5 +201,13 @@ class RblSettings:
                     keys[provider] = key
             updated = validate_record(dict(schema=1, generation=secrets.token_hex(32),
                                            policy=policy, keys=keys))
+            from .rbl_resolvers import preferences,preference
+            if dns is not None or 'dns' in record:updated['dns']=preferences(record.get('dns',{}) if dns is None else dns)
+            from .rbl_catalog import CATALOG
+            selected={identifier:item for identifier,item in record.get('routes',{}).items()
+                if preference(record,identifier)==preference(updated,identifier) and
+                record['keys'].get(CATALOG[identifier].provider)==keys.get(CATALOG[identifier].provider)}
+            if selected:updated['routes']=selected
+            updated=validate_record(updated)
             self._write(directory, updated)
             return public(updated)

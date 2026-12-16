@@ -1310,3 +1310,34 @@ Regression coverage includes the real KHOP expression, disabled positive/negated
 inputs, both native/owned engine views and final policy, URL-IP inactivity, zero
 disabled-provider network requests and exact old-schema validation. Guarded and
 installed acceptance results are recorded in the development workspace.
+
+## 1.15.8: automatic and manual per-list DNS — 2026-12-16
+
+Explicit Save/Test connection can choose a resolver per list. Automatic mode
+tries the retained/system selection, then listening loopback DNS services and
+configured upstreams. Candidates come from local configuration/listeners, not an
+arbitrary public DNS pool or a network scan. Published positive/negative provider
+controls must pass; a response, a negative for the server's own IP, or an access
+denial alone is not success. Manual mode tests only the supplied IPv4/IPv6 address.
+
+Requested modes and selected routes live in root-private settings. The applied
+recipe freezes the selected routes separately from newer unapplied drafts.
+Ordinary update/restart preserves them without provider tests or approval. A
+separate diagnostic Test can discover a new draft route but does not silently
+change the active recipe; the UI tells the administrator to Save to use it.
+Each provider accordion contains its own controls and actual applied route.
+
+Actual IP/domain/URL-IP RBL queries use that selection. Ordinary URI host discovery
+continues through the system resolver. One message shares cached answers per
+selected endpoint, with the original logical query-count bound and no speculative
+queries after a first match. Schema-2 RBL decision reports retain decision-time
+DNS routes; older schema-1 history still validates unchanged.
+
+The small owned libc resolver shim is compiled into the application release by
+the normal installer. It inherits native retries/timeouts/options and TCP fallback
+and supports IPv4/IPv6 nameservers, without editing resolv.conf or DNS services.
+No per-message resolver discovery, new time budget or runtime approval gate is
+introduced. Failed provider queries add no points and remain incomplete while
+native mail continues. The existing explicit Save rule remains: when no candidate
+passes an enabled list's access controls, keep the previous active configuration
+and report failure. Invalid manual IP addresses are rejected on Save.
