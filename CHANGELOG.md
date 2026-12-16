@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.15.9
+
+- Test the resolver/key currently entered in the form without saving or activating
+  settings. Display the fresh result or request error beside the Test button.
+- Automatic tests check all discovered candidates and retain the first working
+  route. Display every candidate result, including failures after a success.
+  Other candidate failures never invalidate an available working selection.
+- Label previous connection tests and preserve their original dates. Legacy tests
+  without an endpoint no longer attribute old results to today's system resolver.
+- No new mail-time probes, time budgets, delivery or update approval gates.
+
 ## 1.15.8
 
 - Select a working DNS resolver per RBL on an explicit Save/Test connection,

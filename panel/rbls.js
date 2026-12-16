@@ -21,14 +21,18 @@
  function controls(){save.disabled=busy||!state?.draft||!!state?.transition?.pending;}
  async function run(action){if(busy)return;busy=true;const original=[...form.querySelectorAll('input,select,button')].map(input=>[input,input.disabled]);for(const [input] of original)input.disabled=true;
   try{await action();}catch(error){message(error.message);}finally{for(const [input,disabled] of original)input.disabled=disabled;busy=false;controls();}}
- function changed(){dirty=true;message('Unsaved changes. Save changes to apply them.');for(const button of form.querySelectorAll('[data-test]'))button.disabled=true;}
- function accessText(id){const item=state.access?.[id];if(!item)return 'Connection not tested';
-  if(item.state==='passed')return 'Connection works'+(item.selected?' · Tested DNS: '+(item.selected==='system'?'System default':item.selected):'')+' · '+date(item.finished)+
-   (item.selected&&state.runtime?.applied&&(state.applied_dns_routes?.[id]||'system')!==item.selected?' · Save changes to use this DNS resolver.':'');
-  if(item.state==='testing')return 'Connection test did not finish. Refresh before testing again.';
+ function changed(){dirty=true;for(const item of Object.values(state.access||{}))if(item.preview)item.preview=false;message('Unsaved changes. Save changes to apply them.');for(const status of form.querySelectorAll('[data-access]'))status.textContent=accessText(status.dataset.access);}
+ function accessText(id){const item=state.access?.[id];if(!item)return dirty?'Save to test and apply these settings.':'Connection not tested';
+  const legacy=!Array.isArray(item.attempts),previous=!item.preview&&(dirty||item.current===false||legacy);
+  const prefix=item.preview?'Test of form values: ':previous?'Previous connection test: ':'';
+  const again=item.preview?' Saved settings are unchanged; Save to apply.':dirty?' Unsaved changes; Save to test and apply.':item.current===false?' Settings changed; run Test connection for the saved settings.':'';
+  const attempts=legacy?' Resolver address was not recorded; run Test connection for the saved DNS settings.':
+   ' DNS tests: '+item.attempts.map(row=>(row.selected==='system'?'System default':row.selected)+' — '+(row.state==='passed'?'works':'failed')).join('; ')+'.';
+  if(item.state==='passed')return prefix+'Connection works'+(item.selected?' · Tested DNS: '+(item.selected==='system'?'System default':item.selected):'')+' · '+date(item.finished)+attempts+again+
+   (item.selected&&state.runtime?.applied&&(state.applied_dns_routes?.[id]||'system')!==item.selected?' Save to use this DNS resolver.':'');
+  if(item.state==='testing')return prefix+'Connection test did not finish. Refresh before testing again.'+again;
   const denied=Object.values(item.observations||{}).some(row=>row.reason==='provider-access-error'||row.state==='blocked');
-  const resolver=item.attempts?.map(row=>row.selected==='system'?'System default':row.selected).join(', ')||(state.dns?.servers||[]).join(', ');
-  return (denied?'Provider denied access. Check your key, subscription and DNS resolver.':item.reason==='dns-unavailable'?'DNS lookup failed. Check the server resolver.':'Connection test failed. Check provider access and try Test connection.')+(resolver?' DNS resolver: '+resolver+'.':'')+' · '+date(item.finished);
+  return prefix+(denied?'Provider denied access. Check your key, subscription and DNS resolver.':item.reason==='dns-unavailable'?'DNS lookup failed. Check the server resolver.':'Connection test failed. Check provider access and try Test connection.')+' · '+date(item.finished)+attempts+again;
  }
  function link(parent,text,url){if(!url)return;const a=node('a',text,{href:url,target:'_blank',rel:'noopener noreferrer'});parent.append(a,document.createTextNode(' '));}
  function values(){const policy=structuredClone(state.draft.policy),credentials={},dns={};
@@ -84,9 +88,13 @@
     const updateDns=()=>{manual.hidden=dnsMode.value!=='manual';dnsAddress.required=dnsMode.value==='manual';};updateDns();dnsMode.addEventListener('change',updateDns);
     const used=state.applied_dns_routes?.[info.id];
     if(state.applied_policy?.lists[info.id]?.enabled)paragraph(section,'Using DNS: '+(!used||used==='system'?'System default':used));
-    const test=node('button','Test connection',{type:'button',className:'button'}),status=node('p',accessText(info.id),{role:'status'});test.dataset.test=info.id;
-    test.addEventListener('click',()=>run(async()=>{if(dirty)throw new Error('Save changes first; saving also tests the connection.');status.textContent='Testing connection…';
-     const result=await request('rbl-test-access',{list:info.id,revision:draft.revision,acknowledged:'true'});state.access[info.id]=result.access;status.textContent=accessText(info.id);}));
+    const test=node('button','Test connection',{type:'button',className:'button'}),status=node('p',accessText(info.id),{role:'status'});test.dataset.test=info.id;status.dataset.access=info.id;
+    test.addEventListener('click',()=>run(async()=>{status.textContent='Testing these DNS settings…';
+     const mode=dnsMode.value,credentials={};
+     if(info.keyed){const key=form.querySelector('[data-key="'+provider+'"]'),clear=form.querySelector('[data-clear-key="'+provider+'"]').checked;credentials[provider]=clear?null:key.value;}
+     try{const result=await request('rbl-test-access',{list:info.id,revision:state.draft.revision,acknowledged:'true',dns:JSON.stringify({[info.id]:{mode,address:mode==='manual'?dnsAddress.value.trim():''}}),credentials:JSON.stringify(credentials)});
+      state.access[info.id]=result.access;status.textContent=accessText(info.id);
+     }catch(error){status.textContent='Connection test failed: '+error.message;throw error;}}));
     section.append(test,status);details.append(section);
    }
    target.append(details);

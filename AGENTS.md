@@ -266,3 +266,21 @@ Publish on main after guarded source, UI and installed lab tests; no live change
 The pre-existing one-minute repeated-test cooldown applies only to the same
 unchanged revision. A corrected resolver/key Save must be testable immediately.
 This restriction is confined to the explicit Test action and never gates mail.
+
+
+## Test the displayed DNS settings — 2026-12-16
+
+The provider Test button must query the DNS mode/address and provider key shown
+in the form, including unsaved edits. Do not require Save before Test, silently
+use the old saved endpoint, or leave an old result beneath the button when the
+request fails. Testing shown values is diagnostic only: do not save preferences,
+change the applied recipe or replace saved access receipts. Save remains the
+explicit action to persist/apply the choice. Show fresh results/errors beside
+that provider's button and mark prior results as previous when inputs change.
+
+Automatic explicit tests evaluate every discovered candidate, including candidates
+after the first success, and display each result. Keep the first working route;
+a later candidate failure must not invalidate it or block mail. This expands
+explicit diagnostics only: no extra mail-time queries, timeout, update/restart
+approval gate or automatic settings changes. Preserve historical tests and do not
+attribute a legacy test to today's resolver if its endpoint was never recorded.

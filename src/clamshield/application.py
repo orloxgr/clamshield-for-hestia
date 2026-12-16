@@ -67,7 +67,7 @@ class Application:
             if action=='rbl-key-review':return controls.key_review(context,request.get('revision'))
             if action=='rbl-key-adopt':return controls.key_adopt(context,request.get('provider'),request.get('review_token'),request.get('revision'),request.get('acknowledged'))
             if action=='rbl-legacy-save':return controls.save_legacy(context,request.get('policy'),request.get('revision'))
-            if action=='rbl-test-access':return controls.test(context,request.get('list'),request.get('revision'),request.get('acknowledged'))
+            if action=='rbl-test-access':return controls.test(context,request.get('list'),request.get('revision'),request.get('acknowledged'),request.get('dns'),request.get('credentials'))
             return controls.save(context,request.get('policy'),request.get('revision'),request.get('credentials'),request.get('dns'))
         if action in ('yara-settings-status','yara-settings-save','rules-options-save'):
             if not context['admin']:raise AccessDenied('Administrator access required')

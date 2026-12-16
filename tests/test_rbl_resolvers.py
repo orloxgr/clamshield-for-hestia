@@ -127,6 +127,36 @@ class ResolverTests(unittest.TestCase):
                 result=access.test('dnswl',expected_revision=corrected['revision'],acknowledged=True)
                 self.assertEqual('passed',result['state']);self.assertEqual('127.0.0.77',result['selected'])
 
+    @unittest.skipUnless(getattr(os,'geteuid',lambda:1)()==0,'Root private settings')
+    def test_auto_checks_every_candidate_and_keeps_first_success_after_later_failure(self):
+        def good(data,name,*_):return reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.10.0'])
+        with tempfile.TemporaryDirectory() as folder,DnsFixture(good) as healthy,DnsFixture(lambda data,*_:reply(data,rcode=2)) as bad:
+            settings=SimpleNamespace(state=Path(folder));settings.state.chmod(0o700)
+            store=RblSettings(settings);saved=store.initialize(policy('dnswl'));access=RblAccess(settings)
+            addresses=['127.0.0.77','127.0.0.78']
+            factory=lambda selected,**kw:DirectedResolver('127.0.0.1',port=(healthy if selected.endswith('.77') else bad).address[1],**kw)
+            with patch('clamshield.rbl_access.Resolver.system',return_value=healthy.resolver()),patch('clamshield.rbl_access.candidates',return_value=addresses),patch('clamshield.rbl_access.DirectedResolver',side_effect=factory):
+                result=access.test('dnswl',expected_revision=saved['revision'],acknowledged=True)
+            self.assertEqual('passed',result['state']);self.assertEqual('system',result['selected'])
+            self.assertEqual(['system',*addresses],[item['selected'] for item in result['attempts']])
+            self.assertEqual(['passed','passed','failed'],[item['state'] for item in result['attempts']])
+            self.assertEqual(4,len(healthy.events));self.assertGreaterEqual(len(bad.events),2)
+            self.assertEqual('system',store.read()['routes']['dnswl'])
+
+    @unittest.skipUnless(getattr(os,'geteuid',lambda:1)()==0,'Root private settings')
+    def test_probe_uses_unsaved_manual_address_without_writing_any_settings_or_receipts(self):
+        def good(data,name,*_):return reply(data,rcode=3) if name.startswith('1.0.0.127.') else reply(data,['127.0.10.0'])
+        with tempfile.TemporaryDirectory() as folder,DnsFixture(good) as healthy:
+            settings=SimpleNamespace(state=Path(folder));settings.state.chmod(0o700)
+            store=RblSettings(settings);saved=store.initialize(policy('dnswl'));access=RblAccess(settings)
+            def files():return {p.name:p.read_bytes() for p in settings.state.iterdir() if p.is_file()}
+            before=files()
+            with patch('clamshield.rbl_access.Resolver.system',side_effect=AssertionError('Manual uses only entered address')),patch('clamshield.rbl_access.candidates',side_effect=AssertionError('No discovery in manual')),patch('clamshield.rbl_access.DirectedResolver',side_effect=lambda address,**kw:DirectedResolver(address,port=healthy.address[1],**kw)):
+                for _ in range(2):
+                    result=access.probe('dnswl',expected_revision=saved['revision'],acknowledged=True,dns={'dnswl':dict(mode='manual',address='127.0.0.1')})
+                    self.assertTrue(result['preview']);self.assertEqual('passed',result['state']);self.assertEqual('127.0.0.1',result['selected'])
+            self.assertEqual(4,len(healthy.events));self.assertEqual(before,files());self.assertNotIn('token',result);self.assertNotIn('resolver',result)
+
     def test_discovery_only_uses_configured_dns_and_listening_loopback_services(self):
         def run(argv,**_):return SimpleNamespace(stdout='Link 2 (eth0): 192.0.2.53 2001:db8::53\n' if 'resolvectl' in argv[0] else 'UNCONN 0 0 127.0.0.1:53 0.0.0.0:*\nUNCONN 0 0 0.0.0.0:53 0.0.0.0:*\n')
         with patch('clamshield.rbl_resolvers.subprocess.run',side_effect=run):

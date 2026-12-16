@@ -1341,3 +1341,23 @@ introduced. Failed provider queries add no points and remain incomplete while
 native mail continues. The existing explicit Save rule remains: when no candidate
 passes an enabled list's access controls, keep the previous active configuration
 and report failure. Invalid manual IP addresses are rejected on Save.
+
+
+## 1.15.9: test entered values and every discovered candidate
+
+The provider Test button submits the displayed DNS mode/address and this
+provider's key, including unsaved edits. An authorized root operation freezes a
+private copy and uses the same probe implementation as Save. It returns a form
+preview without writing settings, applied recipes or saved access receipts.
+The UI labels that distinction, reports request failures inline and marks prior
+results as previous on further edits. Legacy test records keep their date but no
+longer borrow today's resolver address. The prior Save-first requirement is gone
+for diagnostics; native delivery and activation behavior are unchanged.
+
+Automatic explicit probes continue through all discovered candidates and retain
+the first successful result/route. The returned attempt list includes success
+and failure after that selection. Later failure does not invalidate a working
+selection. Existing candidate/query-count bounds remain; no new query time limit,
+per-message discovery, update proof or automatic retry is introduced. Manual
+probes use only the entered numeric IPv4/IPv6 endpoint. Save remains required to
+apply a choice and continues to preserve the old active recipe on failure.

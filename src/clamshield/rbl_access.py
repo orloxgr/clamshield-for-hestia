@@ -1,4 +1,5 @@
 """Bounded explicit access tests using the mail resolver and private draft keys."""
+from copy import deepcopy
 import hashlib
 import json
 import math
@@ -95,10 +96,50 @@ class RblAccess:
             item=dict(token=secrets.token_hex(32),revision=expected_revision,started=now,finished=0,state='testing',reason=None,
                 resolver=None,queries=0,positive=None,negative=None,acknowledged=True,observations={})
             value['lists'][identifier]=item;self.store._write_json(directory,FILE,value)
-        # No lock spans network I/O. Freeze preferences/key for this explicit test.
+        result=self._probe(record,identifier,item)
+        with self.store.locked() as directory:
+            current=self.store._read(directory)
+            if current!=record:raise Conflict('RBL settings changed during DNS selection; save again')
+            value=checked(self.store._read_json(directory,FILE))
+            if value['lists'].get(identifier,{}).get('token')!=item['token']:raise Conflict('Access test was superseded; reload its status')
+            if result['state']=='passed':
+                current.setdefault('routes',{})[identifier]=result['selected'];self.store._write(directory,current)
+            value['lists'][identifier]=result;self.store._write_json(directory,FILE,checked(value))
+        return self.status(expected_revision)[identifier]
+
+
+    def probe(self,identifier,*,expected_revision,acknowledged,dns,credentials=None):
+        """Test the shown form values without changing saved/applied settings."""
+        from .rbl_resolvers import preferences
+        from .rbl_policy import validate_keys
+        row=spec(identifier)
+        if acknowledged is not True:raise ClamShieldError('Confirm provider authorization before testing access')
+        incoming=preferences(dns)
+        if set(incoming)!={identifier}:raise ClamShieldError('Test only the selected list DNS settings')
+        if credentials is None:credentials={}
+        if not isinstance(credentials,dict) or set(credentials)-{row.provider}:raise ClamShieldError('Test only the selected provider key')
+        with self.store.locked() as directory:original=self.store._read(directory)
+        if original is None or public(original)['revision']!=expected_revision:raise Conflict('RBL draft changed. Reload before testing access.')
+        record=deepcopy(original)
+        if preference(record,identifier)!=incoming[identifier]:record.get('routes',{}).pop(identifier,None)
+        record.setdefault('dns',{})[identifier]=incoming[identifier]
+        if row.provider in credentials:
+            value=credentials[row.provider]
+            if value is None:record['keys'].pop(row.provider,None)
+            elif value!='':record['keys'][row.provider]=value
+        validate_keys(record['keys'],record['policy'])
+        if row.keyed and not record['keys'].get(row.provider):raise ClamShieldError('Enter the authorized provider key before testing access')
+        item=dict(token=secrets.token_hex(32),revision=expected_revision,started=time.time(),finished=0,state='testing',reason=None,
+            resolver=None,queries=0,positive=None,negative=None,acknowledged=True,observations={})
+        result=self._probe(record,identifier,item)
+        checked(dict(owner='clamshield',schema=1,lists={identifier:result}))
+        return {key:value for key,value in result.items() if key not in ('token','resolver')}|dict(preview=True,current=False)
+
+    def _probe(self,record,identifier,item):
+        row=spec(identifier);key=record['keys'].get(row.provider)
         pref=preference(record,identifier);selected=record.get('routes',{}).get(identifier,'system')
         choices=[pref['address']] if pref['mode']=='manual' else [selected]+(['system'] if selected!='system' else [])
-        result=dict(item);attempts=[];total=0;discovered=False;deadline=float('inf');system=None
+        result=dict(item);attempts=[];total=0;discovered=False;deadline=float('inf');system=None;winner=None;selected_route=None
         while choices:
             choice=choices.pop(0);result=dict(item,observations={});resolver=None
             try:
@@ -128,22 +169,16 @@ class RblAccess:
                 result.update(state='failed',reason='dns-unavailable')
             total+=resolver.sent_queries if resolver is not None else 0
             attempts.append(dict(selected=choice,state=result['state'],reason=result['reason']))
-            if result['state']=='passed':break
+            if result['state']=='passed' and winner is None:
+                winner=result;selected_route=choice
             if not choices and pref['mode']=='auto' and not discovered:
                 discovered=True
                 try:
                     choices=[value for value in candidates(system) if value not in {row['selected'] for row in attempts}]
                 except (DnsError,OSError,ClamShieldError):pass
-        result.update(queries=total,finished=time.time(),selected=choice if result['state']=='passed' else None,attempts=attempts)
-        with self.store.locked() as directory:
-            current=self.store._read(directory)
-            if current!=record:raise Conflict('RBL settings changed during DNS selection; save again')
-            value=checked(self.store._read_json(directory,FILE))
-            if value['lists'].get(identifier,{}).get('token')!=item['token']:raise Conflict('Access test was superseded; reload its status')
-            if result['state']=='passed':
-                current.setdefault('routes',{})[identifier]=choice;self.store._write(directory,current)
-            value['lists'][identifier]=result;self.store._write_json(directory,FILE,checked(value))
-        return self.status(expected_revision)[identifier]
+        result=winner or result
+        result.update(queries=total,finished=time.time(),selected=selected_route,attempts=attempts)
+        return result
 
     @staticmethod
     def resolver(record,identifier):

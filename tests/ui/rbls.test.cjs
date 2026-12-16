@@ -10,6 +10,7 @@ function fixture(options={}){
  let submitted=false;w.structuredClone=structuredClone;
  w.ClamShieldApiResponse={fetch:async(url,request)=>{const body=Object.fromEntries(request.body);requests.push(body);
   if(body.action==='rbl-status')return {ok:true,json:async()=>({ok:true,...state})};
+  if(body.action==='rbl-test-access')return {ok:!options.testError,json:async()=>options.testError?({ok:false,error:'Resolver query failed'}):({ok:true,access:{state:'passed',preview:true,current:false,selected:JSON.parse(body.dns)[body.list].address||'system',finished:2,attempts:[{selected:'system',state:'failed'},{selected:'127.0.0.1',state:'passed'},{selected:'::1',state:'passed'}]}})};
   if(body.action==='rbl-save-apply'){submitted=true;return {ok:true,json:async()=>({ok:true,draft:state.draft,task_id:'saved-job'})};}
   if(body.action==='rbl-transition-status')return {ok:true,json:async()=>({ok:true,pending:false,latest:{id:'saved-job',action:'rbl-configure',status:options.fail?'failed':'completed',error:options.fail?'<b>Connection failed</b>':null}})};
   if(body.action==='rbl-observations')return {ok:true,json:async()=>({ok:true,catalog,mail:{lists:{psbl:{owned:{latest:{observed:1,state:'skipped-after-match',score:0}}}},sample:{rows:5,limited:true}}})};
@@ -30,7 +31,8 @@ test('settings show only provider accordions with DNS diagnostics confined to fa
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/127\.0\.0\.53|Uses the server DNS|All lists use this resolver/);
   f.state.access.psbl={state:'failed',reason:'dns-unavailable',finished:1,observations:{}};
   d.getElementById('cs-rbl-refresh').click();await settle();
-  assert.match(d.querySelector('[data-rbl-list="psbl"]').textContent,/DNS lookup failed.*DNS resolver: 127\.0\.0\.53/);
+  assert.match(d.querySelector('[data-rbl-list="psbl"]').textContent,/Previous connection test: DNS lookup failed/);
+  assert.doesNotMatch(d.querySelector('[data-rbl-list="psbl"]').textContent,/127\.0\.0\.53/);
   assert.equal(container.querySelector('[data-provider="dns"]'),null);
  }finally{f.close();}
 });
@@ -85,5 +87,25 @@ test('obsolete verification failures do not relabel applied provider choices or 
   assert.equal(d.getElementById('cs-rbl-status').textContent,'Settings are applied.');
   assert.equal(f.requests.some(row=>row.action==='rbl-reverify'),false);
   assert.doesNotMatch(d.getElementById('cs-rbls').textContent,/verification|reapproval|not confirmed active/i);
+ }finally{f.close();}
+});
+
+
+test('Test uses the entered manual resolver before Save and replaces old status beside its button',async()=>{
+ const f=fixture();try{await settle();const d=f.w.document,section=d.querySelector('[data-rbl-list="psbl"]'),mode=section.querySelector('[data-dns-mode]'),address=section.querySelector('[data-dns-address]');
+  mode.value='manual';mode.dispatchEvent(new f.w.Event('change',{bubbles:true}));address.value='127.0.0.1';address.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+  const button=section.querySelector('[data-test]');assert.equal(button.disabled,false);button.click();await settle();
+  const calls=f.requests.filter(row=>row.action==='rbl-test-access');assert.equal(calls.length,1);assert.deepEqual(JSON.parse(calls[0].dns),{psbl:{mode:'manual',address:'127.0.0.1'}});
+  assert.equal(f.requests.some(row=>['rbl-save','rbl-save-apply'].includes(row.action)),false);
+  assert.match(section.querySelector('[data-access]').textContent,/Test of form values: Connection works.*127\.0\.0\.1/);
+  assert.match(section.textContent,/System default — failed; 127\.0\.0\.1 — works; ::1 — works/);
+  assert.match(section.textContent,/Saved settings are unchanged/);
+  address.value='127.0.0.2';address.dispatchEvent(new f.w.Event('input',{bubbles:true}));assert.match(section.querySelector('[data-access]').textContent,/Previous connection test/);
+ }finally{f.close();}
+});
+
+test('Test request errors replace the inline old result instead of leaving it unchanged',async()=>{
+ const f=fixture({testError:true});try{await settle();const section=f.w.document.querySelector('[data-rbl-list="psbl"]');section.querySelector('[data-test]').click();await settle();
+  assert.equal(section.querySelector('[data-access]').textContent,'Connection test failed: Resolver query failed');
  }finally{f.close();}
 });

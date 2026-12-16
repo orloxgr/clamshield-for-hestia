@@ -119,9 +119,10 @@ class RblControls:
         if result['saved']:self.audit.audit(context,'rbl.key_adopted','server',dict(provider=provider,revision=result['draft']['revision']))
         return result
 
-    def test(self,context,identifier,revision,acknowledged):
+    def test(self,context,identifier,revision,acknowledged,dns=None,credentials=None):
         self.authorize(context)
-        result=self.access.test(identifier,expected_revision=revision,acknowledged=acknowledged)
+        result=(self.access.test(identifier,expected_revision=revision,acknowledged=acknowledged) if dns is None else
+            self.access.probe(identifier,expected_revision=revision,acknowledged=acknowledged,dns=dns,credentials=credentials))
         self.authorize(context)
         return dict(access=result)
 

@@ -20,6 +20,13 @@ class ControlTests(unittest.TestCase):
     def request(self,action,**fields):return self.app().dispatch(dict(actor='admin',action=action,**fields))
     def initialize(self):return RblSettings(self.settings).initialize(policy('psbl'))
 
+    def test_entered_dns_test_reaches_probe_without_saving_or_applying(self):
+        saved=self.initialize();dns={'dnswl':dict(mode='manual',address='127.0.0.1')}
+        with patch('clamshield.rbl_controls.RblAccess.probe',return_value=dict(state='passed',preview=True)) as probe,patch('clamshield.rbl_controls.RblAccess.test') as legacy:
+            result=self.request('rbl-test-access',list='dnswl',revision=saved['revision'],acknowledged=True,dns=dns,credentials={})
+        probe.assert_called_once_with('dnswl',expected_revision=saved['revision'],acknowledged=True,dns=dns,credentials={})
+        legacy.assert_not_called();self.assertTrue(result['access']['preview']);self.assertEqual(saved,RblSettings(self.settings).read())
+
     def test_all_rbl_root_actions_reject_tenants_and_forged_admin_fields_before_io(self):
         with patch('clamshield.rbl_controls.RblControls') as controls:
             for action in ('rbl-observations','rbl-save-apply','rbl-status','rbl-draft-create','rbl-save','rbl-test-access','rbl-diagnostics','rbl-legacy-save','rbl-migration-review','rbl-key-review','rbl-key-adopt','rbl-transition-status','rbl-prepare','rbl-apply','rbl-restore','rbl-reverify'):
